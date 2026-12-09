@@ -95,7 +95,6 @@ data class ApiWagon(
     val krsG3: String? = null,
     val handicapped: Boolean = false,
     val bicycle: Boolean = false,
-    val extra: JsonElement? = null,
 )
 
 /** The Better Rail server's proxy for Israel Railways' timetable API. */
