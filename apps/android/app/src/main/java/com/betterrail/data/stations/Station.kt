@@ -1,5 +1,6 @@
 package com.betterrail.data.stations
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 enum class AppLanguage(val code: String, val railApiName: String) {
@@ -23,6 +24,7 @@ enum class AppLanguage(val code: String, val railApiName: String) {
     }
 }
 
+@Immutable
 @Serializable
 data class ShortNames(
     val hebrew: String? = null,
@@ -31,7 +33,8 @@ data class ShortNames(
     val arabic: String? = null,
 )
 
-/** A station from `packages/stations` (generated into assets/stations.json). */
+/** A station from `packages/stations` (compiled into `generatedStations` and mirrored in `assets/stations.json`). */
+@Immutable
 @Serializable
 data class Station(
     val id: String,
@@ -59,5 +62,6 @@ data class Station(
         AppLanguage.Arabic -> shortName?.arabic
     }
 
-    val imageUri: String? get() = image?.let { "file:///android_asset/stations/$it" }
+    @kotlinx.serialization.Transient
+    val imageUri: String? = image?.let { "file:///android_asset/stations/$it" }
 }
