@@ -6,6 +6,8 @@ import com.betterrail.BuildConfig
 import com.betterrail.data.api.RailApiService
 import com.betterrail.data.api.RailRequestLogger
 import com.betterrail.data.cache.QueryClient
+import com.betterrail.data.routes.FileTimetableDiskCache
+import com.betterrail.data.routes.TimetableCacheStore
 import com.betterrail.data.telemetry.Telemetry
 import com.betterrail.data.fares.FaresService
 import com.betterrail.data.vouchers.FakeVoucherBackend
@@ -24,6 +26,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import com.betterrail.data.device.DeviceApi
@@ -67,6 +70,11 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun timetableCache(@ApplicationContext context: Context): TimetableCacheStore =
+        FileTimetableDiskCache(File(context.cacheDir, "timetable_v1"))
+
+    @Provides
+    @Singleton
     fun queryClient(): QueryClient = QueryClient(
         log = if (BuildConfig.DEBUG) { message -> Log.i("QueryCache", message) } else null,
         onError = Telemetry::reportQueryError,
@@ -75,10 +83,24 @@ object AppModule {
     @Provides
     @Singleton
     fun okHttp(): OkHttpClient = OkHttpClient.Builder()
+        .socketFactory(TcpNoDelaySocketFactory)
         .callTimeout(30, TimeUnit.SECONDS)
         .apply { if (BuildConfig.DEBUG) addInterceptor(RailRequestLogger) }
         .addInterceptor(com.betterrail.PerfTrace.HttpInterceptor)
         .build()
+
+    /** Disables Nagle's algorithm so small HTTP POST header+body writes never stall 40 ms on server Delayed-ACK. */
+    internal object TcpNoDelaySocketFactory : javax.net.SocketFactory() {
+        private val delegate = getDefault()
+        private fun java.net.Socket.configure() = apply { runCatching { tcpNoDelay = true } }
+        override fun createSocket() = delegate.createSocket().configure()
+        override fun createSocket(host: String, port: Int) = delegate.createSocket(host, port).configure()
+        override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) =
+            delegate.createSocket(host, port, localHost, localPort).configure()
+        override fun createSocket(host: java.net.InetAddress, port: Int) = delegate.createSocket(host, port).configure()
+        override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int) =
+            delegate.createSocket(address, port, localAddress, localPort).configure()
+    }
 
     private fun retrofit(client: OkHttpClient) = Retrofit.Builder()
         .baseUrl(SERVER_BASE_URL)

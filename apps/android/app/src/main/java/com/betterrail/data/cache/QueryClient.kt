@@ -125,6 +125,21 @@ class QueryClient(
     }
 
     /**
+     * Seeds an entry with previously cached data (e.g. from disk or a shared day cache) if it has no data yet,
+     * preserving [dataUpdatedAt] so stale entries emit immediately while still triggering a background refresh.
+     */
+    fun <T> seedIfAbsent(key: QueryKey, options: QueryOptions, value: T, dataUpdatedAt: Long) = synchronized(lock) {
+        val existing = entries[key]
+        if (existing != null && existing.state.value.data != null) return@synchronized
+        val entry = entryFor(key, options) { value }
+        if (entry.state.value.data == null) {
+            entry.freshGeneration = entry.generation
+            entry.state.value = QueryState(value, dataUpdatedAt, error = null, isFetching = entry.inFlight != null)
+            if (entry.observers == 0) scheduleGc(key, entry)
+        }
+    }
+
+    /**
      * Rewrites the data of every matching entry in place, keeping its age (e.g. merging fresher live data). A transform
      * that returns the same object leaves its entry alone. Returns the data that changed.
      */
