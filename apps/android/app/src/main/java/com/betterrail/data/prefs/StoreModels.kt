@@ -1,11 +1,13 @@
 package com.betterrail.data.prefs
 
+import androidx.compose.runtime.Immutable
 import com.betterrail.data.ride.ArrivalAlarm
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
 // One DataStore file per domain. Shapes follow the RN stores' snapshots (`apps/mobile/src/models/*`).
 
+@Immutable
 @Serializable
 data class AppSettings(
     val seenUrgentMessagesIds: List<Int> = emptyList(),
@@ -27,19 +29,24 @@ data class AppSettings(
     val activeFilterCount: Int get() = (if (hideSlowTrains) 1 else 0) + (if (maxChanges != null) 1 else 0)
 }
 
+@Immutable
 @Serializable
 data class PlannedStation(val id: String)
 
 /** Origin and destination persist; the date and date type always start fresh, as in the RN app. */
+@Immutable
 @Serializable
 data class RoutePlan(val origin: PlannedStation? = null, val destination: PlannedStation? = null)
 
+@Immutable
 @Serializable
 data class RecentSearchEntry(val id: String, val updatedAt: Long)
 
+@Immutable
 @Serializable
 data class RecentSearches(val entries: List<RecentSearchEntry> = emptyList())
 
+@Immutable
 @Serializable
 data class FavoriteRoute(
     val id: String,
@@ -48,6 +55,7 @@ data class FavoriteRoute(
     val label: String? = null,
 )
 
+@Immutable
 @Serializable
 data class Favorites(val routes: List<FavoriteRoute> = emptyList())
 
@@ -55,6 +63,7 @@ data class Favorites(val routes: List<FavoriteRoute> = emptyList())
  * The live ride's persisted state besides the ride itself. The ride's id and route live in the default
  * SharedPreferences (`rideId`, `rideRoute`), which the notification's receivers read and clear without the app.
  */
+@Immutable
 @Serializable
 data class RideData(
     val rideCount: Int = 0,
@@ -65,9 +74,11 @@ data class RideData(
     val arrivalAlarmFullScreenPrompted: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class UserData(val disableTelemetry: Boolean? = null)
 
+@Immutable
 @Serializable
 data class Voucher(
     val confirmationCode: String,
@@ -93,6 +104,7 @@ data class Voucher(
  * An order sent to Israel Rail whose outcome isn't known (the process died, or the connection dropped after sending):
  * it may have been accepted, so the same train can't be ordered again until it's resolved or the train is long gone.
  */
+@Immutable
 @Serializable
 data class PendingVoucherOrder(
     val trainNumber: Int,
@@ -104,6 +116,7 @@ data class PendingVoucherOrder(
     val startedAt: Long,
 )
 
+@Immutable
 @Serializable
 data class VouchersData(
     val vouchers: List<Voucher> = emptyList(),
@@ -111,6 +124,7 @@ data class VouchersData(
     val pendingOrders: List<PendingVoucherOrder> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class RecurringRide(
     val id: String,
@@ -129,6 +143,7 @@ data class RecurringRide(
     val skipDates: List<String> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class RecurringRidesData(val rides: List<RecurringRide> = emptyList())
 

@@ -26,8 +26,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.Immutable
 import java.time.LocalDateTime
 
+@Immutable
 data class RecentStation(val station: Station, val updatedAt: Long)
 
 @HiltViewModel(assistedFactory = SelectStationViewModel.Factory::class)

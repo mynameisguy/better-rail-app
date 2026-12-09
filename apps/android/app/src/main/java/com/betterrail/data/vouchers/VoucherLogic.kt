@@ -60,8 +60,21 @@ fun findVouchers(vouchers: List<Voucher>, trip: VoucherTrip): List<Voucher> = vo
     .sortedByDescending { it.createdAt }
 
 /** The voucher the rider holds for the route's Yitzhak Navon leg, if any. */
-fun findRouteVoucher(vouchers: List<Voucher>, route: RouteItem): Voucher? =
-    voucherTrainOf(route)?.let { findVouchers(vouchers, VoucherTrain.of(it).trip()).firstOrNull() }
+fun findRouteVoucher(vouchers: List<Voucher>, route: RouteItem): Voucher? {
+    if (vouchers.isEmpty()) return null
+    val train = voucherTrainOf(route) ?: return null
+    val date = voucherDate(train.departureTime)
+    var best: Voucher? = null
+    for (i in 0 until vouchers.size) {
+        val v = vouchers[i]
+        if (v.trainNumber == train.trainNumber && v.departureDate == date &&
+            (v.fromStationId == train.originStationId || v.toStationId == train.destinationStationId)
+        ) {
+            if (best == null || v.createdAt > best.createdAt) best = v
+        }
+    }
+    return best
+}
 
 /** The ticket's departure on Israel's clock: its ISO time when native, else the RN millis read as the RN app read them. */
 fun Voucher.departure(): LocalDateTime = departureAt?.let { runCatching { LocalDateTime.parse(it) }.getOrNull() } ?: IsraelTime.fromLegacyMillis(departureTime)

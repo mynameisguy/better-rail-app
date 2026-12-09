@@ -250,15 +250,6 @@ private fun RouteList(
     val density = LocalDensity.current
     val data = ui.data
     val today = IsraelTime.now().toLocalDate()
-    // Opens on the train closest to the requested time
-    val initialIndex = remember { initialScrollIndex(data, viewModel.requestedTime, viewModel.dateType) ?: 0 }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, initialFirstVisibleItemScrollOffset = with(density) { 16.dp.roundToPx() })
-    val topRoute = rememberTopRouteIndex(data, listState)
-    val hourEntries = if (ui.settings.showHourIndex) hourIndexEntries(data, topRoute) else emptyList()
-    val showHourIndex = hourEntries.size >= 4 && density.fontScale <= HOUR_INDEX_MAX_FONT_SCALE
-    val showHeader = ui.settings.showRouteCardHeader
-    val now = rememberClock()
-    val twelveHour = use12HourClock()
     val stickyOffset = with(density) { DATE_HEADER_HEIGHT.roundToPx() }
     val topPadding = with(density) { 16.dp.roundToPx() }
     // The target row sits at the very top of the list, below a later day's pinned date header
@@ -267,13 +258,17 @@ private fun RouteList(
         val underSticky = item is RouteListItem.Route && item.route.trains[0].departureTime.toLocalDate() != today
         return topPadding - if (underSticky) stickyOffset else 0
     }
+    // Opens on the train closest to the requested time on frame 1 (no frame-2 jump)
+    val initialIndex = remember { initialScrollIndex(data, viewModel.requestedTime, viewModel.dateType) ?: 0 }
+    val initialOffset = remember { scrollOffsetFor(initialIndex) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, initialFirstVisibleItemScrollOffset = initialOffset)
+    val topRoute = rememberTopRouteIndex(data, listState)
+    val hourEntries = if (ui.settings.showHourIndex) hourIndexEntries(data, topRoute) else emptyList()
+    val showHourIndex = hourEntries.size >= 4 && density.fontScale <= HOUR_INDEX_MAX_FONT_SCALE
+    val showHeader = ui.settings.showRouteCardHeader
+    val now = rememberClock()
+    val twelveHour = use12HourClock()
     SideEffect { viewModel.firstRowsShown() }
-    // Once per list entry: coming back from route details keeps the position the rider left
-    var positioned by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!positioned) listState.scrollToItem(initialIndex, scrollOffsetFor(initialIndex))
-        positioned = true
-    }
     // The list stays put across filter changes, so re-anchor on the closest train
     var firstFilter by remember { mutableStateOf(true) }
     LaunchedEffect(ui.settings.hideSlowTrains, ui.settings.maxChanges) {

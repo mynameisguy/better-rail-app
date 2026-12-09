@@ -20,10 +20,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.betterrail.data.routes.RouteRepository
+import androidx.compose.runtime.Immutable
 import java.time.Duration
 import java.time.LocalDateTime
 import javax.inject.Inject
 
+@Immutable
 data class PlannerState(
     val origin: Station? = null,
     val destination: Station? = null,

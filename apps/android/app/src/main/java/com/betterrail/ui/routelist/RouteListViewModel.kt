@@ -40,11 +40,13 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import com.betterrail.data.routes.RouteItem
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.Immutable
 import java.io.IOException
 import java.time.LocalDateTime
 
 enum class LoadStatus { Loading, Loaded, NotFound, NoInternet, RequestError }
 
+@Immutable
 data class RouteListUi(
     val data: List<RouteListItem> = emptyList(),
     /** Unfiltered rows, to tell "nothing found" apart from "the filters hid everything" */

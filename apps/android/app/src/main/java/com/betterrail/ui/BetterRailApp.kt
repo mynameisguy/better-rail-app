@@ -115,8 +115,8 @@ private fun NavKey.isModalKey() = isVoucherKey() || this is SelectStationKey || 
 
 private fun NavKey.isVoucherKey() = this is VoucherOrderKey || this is VoucherCodeKey || this is VoucherPassengersKey || this is VoucherTicketKey
 
-private const val PUSH_MS = 450
-private const val PUSH_FADE_MS = 83
+private const val PUSH_MS = 240
+private const val PUSH_FADE_MS = 75
 
 // Android's fast_out_extra_slow_in, the curve the RN push used
 private val EmphasizedEasing = PathEasing(
@@ -211,13 +211,13 @@ fun BetterRailApp(stations: StationsRepository, pendingNavigation: MutableState<
                     // The RN app's Android push (react-native-screens default on Android 13+): a quick fade with a 10% drift.
                     // The drift follows the layout direction, so Hebrew drifts in from the left.
                     transitionSpec = {
-                        fadeIn(tween(PUSH_FADE_MS, delayMillis = 50, easing = LinearEasing)) +
+                        fadeIn(tween(PUSH_FADE_MS, easing = LinearEasing)) +
                             slideIntoContainer(SlideDirection.Start, tween(PUSH_MS, easing = EmphasizedEasing)) { it / 10 } togetherWith
                             slideOutOfContainer(SlideDirection.Start, tween(PUSH_MS, easing = EmphasizedEasing)) { it / 10 }
                     },
                     popTransitionSpec = {
                         slideIntoContainer(SlideDirection.End, tween(PUSH_MS, easing = EmphasizedEasing)) { it / 10 } togetherWith
-                            fadeOut(tween(PUSH_FADE_MS, delayMillis = 35, easing = LinearEasing)) +
+                            fadeOut(tween(PUSH_FADE_MS, delayMillis = 20, easing = LinearEasing)) +
                             slideOutOfContainer(SlideDirection.End, tween(PUSH_MS, easing = EmphasizedEasing)) { it / 10 }
                     },
                     predictivePopTransitionSpec = { edge ->
