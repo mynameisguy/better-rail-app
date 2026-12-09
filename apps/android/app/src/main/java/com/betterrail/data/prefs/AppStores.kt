@@ -122,22 +122,24 @@ class AppStores private constructor(private val context: Context) {
     private fun <T> owned(file: String, name: String, default: T, serializer: KSerializer<T>) =
         TrackedStore(store(file, JsonSerializer(serializer, default), ledgerName = name), name, ledger)
 
-    val settings = owned("settings", "settings", AppSettings(), AppSettings.serializer())
-    val routePlan = owned("route_plan", "routePlan", RoutePlan(), RoutePlan.serializer())
-    val recentSearches = owned("recent_searches", "recentSearches", RecentSearches(), RecentSearches.serializer())
-    val favorites = owned("favorites", "favorites", Favorites(), Favorites.serializer())
-    val ride = owned("ride", "ride", RideData(), RideData.serializer())
-    val user = owned("user", "user", UserData(), UserData.serializer())
-    val vouchers = owned("vouchers", "vouchers", VouchersData(), VouchersData.serializer())
-    val recurringRides = owned("recurring_rides", "recurringRides", RecurringRidesData(), RecurringRidesData.serializer())
-    val appFlags = json("app_flags", AppFlags(), AppFlags.serializer())
-    val migration = json("migration", MigrationState(), MigrationState.serializer())
-    val widgetSchedules = json("widget_schedules", com.betterrail.widget.WidgetSchedules(), com.betterrail.widget.WidgetSchedules.serializer())
-    val deviceIdentity: DataStore<DeviceIdentity?> = store(
-        "device_identity",
-        EncryptedJsonSerializer(DeviceIdentity.serializer().nullable, null, "better_rail_device_identity"),
-        ledgerName = "deviceIdentity",
-    )
+    val settings by lazy { owned("settings", "settings", AppSettings(), AppSettings.serializer()) }
+    val routePlan by lazy { owned("route_plan", "routePlan", RoutePlan(), RoutePlan.serializer()) }
+    val recentSearches by lazy { owned("recent_searches", "recentSearches", RecentSearches(), RecentSearches.serializer()) }
+    val favorites by lazy { owned("favorites", "favorites", Favorites(), Favorites.serializer()) }
+    val ride by lazy { owned("ride", "ride", RideData(), RideData.serializer()) }
+    val user by lazy { owned("user", "user", UserData(), UserData.serializer()) }
+    val vouchers by lazy { owned("vouchers", "vouchers", VouchersData(), VouchersData.serializer()) }
+    val recurringRides by lazy { owned("recurring_rides", "recurringRides", RecurringRidesData(), RecurringRidesData.serializer()) }
+    val appFlags by lazy { json("app_flags", AppFlags(), AppFlags.serializer()) }
+    val migration by lazy { json("migration", MigrationState(), MigrationState.serializer()) }
+    val widgetSchedules by lazy { json("widget_schedules", com.betterrail.widget.WidgetSchedules(), com.betterrail.widget.WidgetSchedules.serializer()) }
+    val deviceIdentity: DataStore<DeviceIdentity?> by lazy {
+        store(
+            "device_identity",
+            EncryptedJsonSerializer(DeviceIdentity.serializer().nullable, null, "better_rail_device_identity"),
+            ledgerName = "deviceIdentity",
+        )
+    }
 
     companion object {
         @Volatile private var instance: AppStores? = null

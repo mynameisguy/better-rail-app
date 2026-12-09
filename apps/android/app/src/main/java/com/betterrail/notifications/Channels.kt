@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import com.betterrail.BuildConfig
 import com.betterrail.ui.Feedback
 
 /** The app's notification channels. Ids are shared with the RN app, so an upgrade keeps the rider's channel settings. */
@@ -13,9 +14,14 @@ object Channels {
     /** The quiet note that the arrival alarm moved with a delay */
     const val ALARM_UPDATES = "better-rail-alarm-updates"
 
+    private const val PREFS = "channels_init"
+    private const val KEY_VERSION = "version"
+
     /** Creates the channels the RN app set up at launch. */
-    fun ensureAppChannels(context: Context) {
+    fun ensureAppChannels(context: Context, force: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!force && prefs.getInt(KEY_VERSION, -1) == BuildConfig.VERSION_CODE) return
         val manager = manager(context)
         manager.createNotificationChannel(NotificationChannel(REMINDERS, "Better Rail", NotificationManager.IMPORTANCE_HIGH))
         manager.createNotificationChannel(
@@ -24,6 +30,7 @@ object Channels {
                 vibrationPattern = longArrayOf(0)
             },
         )
+        prefs.edit().putInt(KEY_VERSION, BuildConfig.VERSION_CODE).apply()
     }
 
     /**

@@ -35,10 +35,10 @@ class UserDataRepository @Inject constructor(private val stores: AppStores) {
     @Volatile var lastFavorites: Favorites? = null
         private set
 
-    val settings: Flow<AppSettings> = stores.settings.data.catch { emit(AppSettings()) }
-    val routePlan: Flow<RoutePlan> = stores.routePlan.data.catch { emit(RoutePlan()) }
-    val recentSearches: Flow<RecentSearches> = stores.recentSearches.data.catch { emit(RecentSearches()) }
-    val favorites: Flow<Favorites> = stores.favorites.data.catch { emit(Favorites()) }.onEach { lastFavorites = it }
+    val settings: Flow<AppSettings> by lazy { stores.settings.data.catch { emit(AppSettings()) } }
+    val routePlan: Flow<RoutePlan> by lazy { stores.routePlan.data.catch { emit(RoutePlan()) } }
+    val recentSearches: Flow<RecentSearches> by lazy { stores.recentSearches.data.catch { emit(RecentSearches()) } }
+    val favorites: Flow<Favorites> by lazy { stores.favorites.data.catch { emit(Favorites()) }.onEach { lastFavorites = it } }
 
     /** Starts the snapshots' publishers (once per process). Call after the startup gate. */
     fun startPublishing(scope: CoroutineScope) {

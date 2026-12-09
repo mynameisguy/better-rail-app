@@ -76,9 +76,9 @@ enum class RideMessage { StartFailed, RideExists, PermissionsNeeded }
 class RideRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val stores: AppStores,
-    private val backend: RideBackend,
+    private val backend: dagger.Lazy<RideBackend>,
     private val pushTokens: PushTokens,
-    private val routeApi: RouteApi,
+    private val routeApi: dagger.Lazy<RouteApi>,
     stations: StationsRepository,
 ) : RideStateHolder {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -177,7 +177,7 @@ class RideRepository @Inject constructor(
             update { it.copy(id = id.takeIf { route != null }, route = route) }
         }
         loadPersisted()
-        refreshPermissions()
+        if (state.value.id != null) refreshPermissions() else refreshPermissionsInBackground()
         scope.launch { pushTokens.refreshed.collect { reconcileToken() } }
         // A token that rotated offline reaches the ride's server record once there's a network again
         runCatching {
@@ -213,7 +213,7 @@ class RideRepository @Inject constructor(
             return
         }
         val token = prefs.pendingToken ?: return
-        if (backend.updateToken(id, token) && prefs.pendingToken == token) prefs.pendingToken = null
+        if (backend.get().updateToken(id, token) && prefs.pendingToken == token) prefs.pendingToken = null
     }
 
     /** The ride as the notification's receivers left it, e.g. after a push started one while the app was closed. */
@@ -340,10 +340,11 @@ class RideRepository @Inject constructor(
 
     /** Starts the ride on the server and shows its notification (RN `startRideNotifications`). */
     private suspend fun begin(route: RouteItem): String {
-        val token = if (backend.needsPushToken) pushTokens.token() else null
+        val rideBackend = backend.get()
+        val token = if (rideBackend.needsPushToken) pushTokens.token() else null
         val requestedAt = System.currentTimeMillis()
         // Out of the caller's hands once sent: a Stop meanwhile ends whatever ride the server answers with
-        val rideId = requestOutlivingCaller(scope, { backend.startRide(route, token, AppLanguages.current(context).code) }) { id ->
+        val rideId = requestOutlivingCaller(scope, { rideBackend.startRide(route, token, AppLanguages.current(context).code) }) { id ->
             if (!RideEvents.isLocalRide(id)) EndRideWorker.enqueue(context, RidePrefs.API_BASE_URL, id)
         }
         // Stopped while the request was out: the server's ride ends instead of being shown
@@ -462,7 +463,7 @@ class RideRepository @Inject constructor(
 
     /** RN `refetchRideRoute`: the ride's trains in a fresh search, with the rider's transfer selection. */
     suspend fun refetch(route: RouteItem): RouteItem? {
-        val routes = routeApi.getRoutes(
+        val routes = routeApi.get().getRoutes(
             route.trains.first().originStationId.toString(),
             route.trains.last().destinationStationId.toString(),
             route.departureTime,
