@@ -7,9 +7,13 @@ import com.betterrail.data.cache.QueryOptions
 import com.betterrail.data.cache.QueryState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.time.LocalDate
@@ -104,7 +108,12 @@ class RouteRepository internal constructor(
     fun cached(originId: String, destinationId: String, departure: LocalDateTime, trainNumbers: List<Int>, viaStationId: String?): RouteItem? =
         routes[RouteIdentity(originId, destinationId, departure, trainNumbers, viaStationId)]
 
-    private fun readDayCache(originId: String, destinationId: String, date: LocalDate, viaStationId: String?): CachedDayEntry? {
+    private fun peekDayCacheInMemory(originId: String, destinationId: String, date: LocalDate, viaStationId: String?): CachedDayEntry? {
+        val key = DayCacheKey(originId, destinationId, date, viaStationId)
+        return synchronized(this) { dayCache[key] }
+    }
+
+    private fun readDayCacheFromDisk(originId: String, destinationId: String, date: LocalDate, viaStationId: String?): CachedDayEntry? {
         val key = DayCacheKey(originId, destinationId, date, viaStationId)
         synchronized(this) {
             dayCache[key]?.let { return it }
@@ -221,20 +230,30 @@ class RouteRepository internal constructor(
         entry.items
     }
 
-    /**
-     * Seeds [key] from the shared day memory cache or persistent disk cache when available, so the route list renders
-     * on frame 1 while live delays refresh seamlessly in the background.
-     */
-    private fun seedSearchIfAvailable(key: RouteSearchKey, options: QueryOptions) {
-        if (client.getData<RouteSearchResult>(key) != null) return
-        val started = generation
-        val cached = readDayCache(key.originId, key.destinationId, key.time.toLocalDate(), null) ?: return
+    private fun seedSearchFromCache(key: RouteSearchKey, options: QueryOptions, cached: CachedDayEntry, started: Int) {
         if (cached.routes.isEmpty() || generation != started) return
         val result = routeSearchResultFor(cached.routes, key.time, key.time, dayOffset = 0)
         prepareList(listOf(result), started)
         if (generation == started) {
             client.seedIfAbsent(key, options, result, cached.savedAtMs)
         }
+    }
+
+    /** Seeds [key] synchronously from the in-memory day cache only (safe to call on the main thread). */
+    private fun seedSearchFromMemory(key: RouteSearchKey, options: QueryOptions): Boolean {
+        if (client.getData<RouteSearchResult>(key) != null) return true
+        val started = generation
+        val cached = peekDayCacheInMemory(key.originId, key.destinationId, key.time.toLocalDate(), null) ?: return false
+        seedSearchFromCache(key, options, cached, started)
+        return true
+    }
+
+    /** Seeds [key] from the shared day memory cache or persistent disk cache (call off the main thread). */
+    private fun seedSearchFromDisk(key: RouteSearchKey, options: QueryOptions) {
+        if (client.getData<RouteSearchResult>(key) != null) return
+        val started = generation
+        val cached = readDayCacheFromDisk(key.originId, key.destinationId, key.time.toLocalDate(), null) ?: return
+        seedSearchFromCache(key, options, cached, started)
     }
 
     /**
@@ -248,8 +267,14 @@ class RouteRepository internal constructor(
         } else {
             SEARCH_OPTIONS.copy(staleTime = Long.MAX_VALUE)
         }
-        seedSearchIfAvailable(key, options)
-        return client.observe(key, options, searchFetcher(key))
+        val fetcher = searchFetcher(key)
+        if (seedSearchFromMemory(key, options) || diskCache == null) {
+            return client.observe(key, options, fetcher)
+        }
+        return flow {
+            withContext(Dispatchers.IO) { seedSearchFromDisk(key, options) }
+            emitAll(client.observe(key, options, fetcher))
+        }
     }
 
     /** The cached search, if any, for drawing a list's first frame without waiting for a collector. */
@@ -258,8 +283,7 @@ class RouteRepository internal constructor(
         client.getData<RouteSearchResult>(key)?.let { return it }
         // Same-day in-memory hit (e.g. startup warmup or planner prefetched 08:00, rider opened 08:04 or tapped a widget/shortcut)
         val started = generation
-        val dayKey = DayCacheKey(originId, destinationId, time.toLocalDate(), null)
-        val cached = synchronized(this) { dayCache[dayKey] } ?: return null
+        val cached = peekDayCacheInMemory(originId, destinationId, time.toLocalDate(), null) ?: return null
         if (cached.routes.isEmpty() || generation != started) return null
         val result = routeSearchResultFor(cached.routes, time, time, dayOffset = 0)
         prepareList(listOf(result), started)
@@ -282,7 +306,7 @@ class RouteRepository internal constructor(
     suspend fun prefetchSearch(originId: String, destinationId: String, time: LocalDateTime): Boolean {
         val key = RouteSearchKey(originId, destinationId, time)
         return runCatching { client.fetch(key, PREFETCH_OPTIONS, searchFetcher(key)) }
-            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .onFailure { if (it is CancellationException) throw it }
             .isSuccess
     }
 
@@ -292,7 +316,7 @@ class RouteRepository internal constructor(
      */
     suspend fun warmStartupRoute(originId: String, destinationId: String, time: LocalDateTime) {
         val key = RouteSearchKey(originId, destinationId, time)
-        seedSearchIfAvailable(key, PREFETCH_OPTIONS)
+        seedSearchFromDisk(key, PREFETCH_OPTIONS)
         prefetchSearch(originId, destinationId, time)
     }
 
@@ -300,11 +324,7 @@ class RouteRepository internal constructor(
     fun day(originId: String, destinationId: String, time: LocalDateTime, viaStationId: String?): Flow<QueryState<List<RouteItem>>> {
         val key = RouteDayKey(originId, destinationId, time, viaStationId)
         val options = DAY_OPTIONS
-        val cached = readDayCache(originId, destinationId, time.toLocalDate(), viaStationId)
-        if (cached != null && cached.routes.isNotEmpty()) {
-            client.seedIfAbsent(key, options, cached.routes, cached.savedAtMs)
-        }
-        return client.observe(key, options) {
+        val fetcher: suspend () -> List<RouteItem> = {
             val started = generation
             getRoutes(originId, destinationId, time, viaStationId, started, allowFreshDayCache = false).also { fresh ->
                 // A change-station search isn't what the list shows (RN publishFreshRoutes)
@@ -317,6 +337,23 @@ class RouteRepository internal constructor(
                     patched.forEach { prepareList(listOf(it), started) }
                 }
             }
+        }
+        val memHit = peekDayCacheInMemory(originId, destinationId, time.toLocalDate(), viaStationId)
+        if (memHit != null && memHit.routes.isNotEmpty()) {
+            client.seedIfAbsent(key, options, memHit.routes, memHit.savedAtMs)
+            return client.observe(key, options, fetcher)
+        }
+        if (client.getData<List<RouteItem>>(key) != null || diskCache == null) {
+            return client.observe(key, options, fetcher)
+        }
+        return flow {
+            withContext(Dispatchers.IO) {
+                val cached = readDayCacheFromDisk(originId, destinationId, time.toLocalDate(), viaStationId)
+                if (cached != null && cached.routes.isNotEmpty()) {
+                    client.seedIfAbsent(key, options, cached.routes, cached.savedAtMs)
+                }
+            }
+            emitAll(client.observe(key, options, fetcher))
         }
     }
 

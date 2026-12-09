@@ -130,13 +130,17 @@ class QueryClient(
      */
     fun <T> seedIfAbsent(key: QueryKey, options: QueryOptions, value: T, dataUpdatedAt: Long) = synchronized(lock) {
         val existing = entries[key]
-        if (existing != null && existing.state.value.data != null) return@synchronized
-        val entry = entryFor(key, options) { value }
-        if (entry.state.value.data == null) {
-            entry.freshGeneration = entry.generation
-            entry.state.value = QueryState(value, dataUpdatedAt, error = null, isFetching = entry.inFlight != null)
-            if (entry.observers == 0) scheduleGc(key, entry)
+        if (existing != null) {
+            if (existing.state.value.data != null) return@synchronized
+            existing.freshGeneration = existing.generation
+            existing.state.value = QueryState(value, dataUpdatedAt, error = null, isFetching = existing.inFlight != null)
+            if (existing.observers == 0) scheduleGc(key, existing)
+            return@synchronized
         }
+        val entry = entryFor(key, options) { value }
+        entry.freshGeneration = entry.generation
+        entry.state.value = QueryState(value, dataUpdatedAt, error = null, isFetching = false)
+        scheduleGc(key, entry)
     }
 
     /**

@@ -151,4 +151,26 @@ class TimetableStreamParserTest {
         assertEquals(1, actual!!.size)
         assertEquals(expected, actual)
     }
+
+    @Test
+    fun decodesFourByteUtf8SurrogatePairsInEscapedStrings() {
+        val day = LocalDate.of(2026, 12, 13)
+        // Escaped backslash forces readStringAfterOpenQuote into the escaped-character UTF-8 path;
+        // 🚆 (U+1F686, 4-byte UTF-8) must preserve both UTF-16 surrogates.
+        val payload = """
+            {"result":{"travels":[
+              {"departureTime":"2026-12-13T08:30:00","arrivalTime":"2026-12-13T09:30:00","trains":[
+                {"trainNumber":77,"orignStation":3700,"destinationStation":2300,"originPlatform":1,"destPlatform":2,
+                 "departureTime":"2026-12-13T08:30:00","arrivalTime":"2026-12-13T09:30:00",
+                 "stopStations":[],"routeStations":[],
+                 "visaWagonData":{"totkr":1,"seatplaces":100,"wagons":[{"krsid":1,"shurA2":1,"krsG3":"A\\🚆B","handicapped":false,"bicycle":false}]}}
+              ]}
+            ]}}
+        """.trimIndent()
+        val expected = RouteApi.mapTravels(apiJson.decodeFromString<SearchTrainsResponse>(payload).result?.travels.orEmpty(), day, isKnown)
+        val actual = TimetableStreamParser.parse(Buffer().writeUtf8(payload), day, isKnownStation = isKnown)
+        assertNotNull(actual)
+        assertEquals("A\\🚆B", actual!![0].trains[0].carType)
+        assertEquals(expected, actual)
+    }
 }

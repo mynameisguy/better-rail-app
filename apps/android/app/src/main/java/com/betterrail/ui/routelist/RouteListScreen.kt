@@ -258,10 +258,23 @@ private fun RouteList(
         val underSticky = item is RouteListItem.Route && item.route.trains[0].departureTime.toLocalDate() != today
         return topPadding - if (underSticky) stickyOffset else 0
     }
-    // Opens on the train closest to the requested time on frame 1 (no frame-2 jump)
+    // Opens on the train closest to the requested time on frame 1 (no frame-2 jump when offset >= 0;
+    // negative offsets under a later day's sticky header must use scrollToItem since LazyListState requires >= 0)
     val initialIndex = remember { initialScrollIndex(data, viewModel.requestedTime, viewModel.dateType) ?: 0 }
     val initialOffset = remember { scrollOffsetFor(initialIndex) }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex, initialFirstVisibleItemScrollOffset = initialOffset)
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialIndex,
+        initialFirstVisibleItemScrollOffset = initialOffset.coerceAtLeast(0),
+    )
+    var positionedUnderSticky by rememberSaveable { mutableStateOf(false) }
+    if (initialOffset < 0) {
+        LaunchedEffect(Unit) {
+            if (!positionedUnderSticky) {
+                positionedUnderSticky = true
+                listState.scrollToItem(initialIndex, initialOffset)
+            }
+        }
+    }
     val topRoute = rememberTopRouteIndex(data, listState)
     val hourEntries = if (ui.settings.showHourIndex) hourIndexEntries(data, topRoute) else emptyList()
     val showHourIndex = hourEntries.size >= 4 && density.fontScale <= HOUR_INDEX_MAX_FONT_SCALE

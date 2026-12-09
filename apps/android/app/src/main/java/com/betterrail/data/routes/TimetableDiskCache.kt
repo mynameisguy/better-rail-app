@@ -125,6 +125,49 @@ class FileTimetableDiskCache(
 internal object TimetableBinaryCodec {
     private const val MAGIC = 0x42525443 // "BRTC"
     private const val VERSION = 1
+    private const val MAX_ROUTES = 5_000
+    private const val MAX_TRAINS_PER_ROUTE = 16
+    private const val MAX_WAGONS = 64
+    private const val MAX_STOPS = 256
+
+    // Shared immutable LocalTime cache for whole-minute timestamps (1,440 slots = every minute of the day)
+    private val minuteTimes = Array<LocalTime?>(24 * 60) { null }
+
+    private fun cachedMinuteTime(minuteOfDay: Int): LocalTime {
+        minuteTimes[minuteOfDay]?.let { return it }
+        return LocalTime.of(minuteOfDay / 60, minuteOfDay % 60).also { minuteTimes[minuteOfDay] = it }
+    }
+
+    private class DateTimeReader {
+        private var lastEpochDay = Long.MIN_VALUE
+        private var lastDate: LocalDate? = null
+
+        fun read(inp: DataInputStream): LocalDateTime {
+            val epochDay = inp.readInt().toLong()
+            val secondOfDay = inp.readInt()
+            val nano = inp.readInt()
+            val date = if (epochDay == lastEpochDay) {
+                lastDate!!
+            } else {
+                LocalDate.ofEpochDay(epochDay).also {
+                    lastEpochDay = epochDay
+                    lastDate = it
+                }
+            }
+            val time = if (nano == 0 && secondOfDay in 0 until 86_400 && secondOfDay % 60 == 0) {
+                cachedMinuteTime(secondOfDay / 60)
+            } else {
+                LocalTime.ofSecondOfDay(secondOfDay.toLong()).withNano(nano)
+            }
+            return LocalDateTime.of(date, time)
+        }
+    }
+
+    private fun readBoundedCount(inp: DataInputStream, max: Int): Int {
+        val count = inp.readInt()
+        if (count < 0 || count > max) throw java.io.IOException("Invalid count $count (max $max)")
+        return count
+    }
 
     fun write(out: DataOutputStream, routes: List<RouteItem>, savedAtMs: Long) {
         out.writeInt(MAGIC)
@@ -156,21 +199,21 @@ internal object TimetableBinaryCodec {
     fun read(inp: DataInputStream): CachedDayEntry? {
         if (inp.readInt() != MAGIC || inp.readInt() != VERSION) return null
         val savedAtMs = inp.readLong()
-        val count = inp.readInt()
-        if (count < 0 || count > 5_000) return null
+        val count = readBoundedCount(inp, MAX_ROUTES)
+        val dtReader = DateTimeReader()
         val routes = ArrayList<RouteItem>(count)
         for (i in 0 until count) {
-            val dep = readDateTime(inp)
-            val arr = readDateTime(inp)
+            val dep = dtReader.read(inp)
+            val arr = dtReader.read(inp)
             val delay = inp.readInt()
             val flags = inp.readUnsignedByte()
             val isCancelled = (flags and 1) != 0
             val isMuchLonger = (flags and 2) != 0
             val isMuchShorter = (flags and 4) != 0
             val overtakenBy = if ((flags and 8) != 0) {
-                val ovDep = readDateTime(inp)
-                val ovArr = readDateTime(inp)
-                val numCount = inp.readInt()
+                val ovDep = dtReader.read(inp)
+                val ovArr = dtReader.read(inp)
+                val numCount = readBoundedCount(inp, MAX_TRAINS_PER_ROUTE)
                 val nums = ArrayList<Int>(numCount)
                 for (k in 0 until numCount) nums.add(inp.readInt())
                 OvertakingRoute(ovDep, ovArr, nums)
@@ -178,9 +221,9 @@ internal object TimetableBinaryCodec {
                 null
             }
             val viaStationId = if ((flags and 16) != 0) inp.readUTF() else null
-            val trainCount = inp.readInt()
+            val trainCount = readBoundedCount(inp, MAX_TRAINS_PER_ROUTE)
             val trains = ArrayList<Train>(trainCount)
-            for (k in 0 until trainCount) trains.add(readTrain(inp))
+            for (k in 0 until trainCount) trains.add(readTrain(inp, dtReader))
             routes.add(
                 RouteItem(
                     departureTime = dep,
@@ -252,12 +295,12 @@ internal object TimetableBinaryCodec {
         }
     }
 
-    private fun readTrain(inp: DataInputStream): Train {
+    private fun readTrain(inp: DataInputStream, dtReader: DateTimeReader): Train {
         val trainNumber = inp.readInt()
         val originStationId = inp.readInt()
         val destinationStationId = inp.readInt()
-        val departureTime = readDateTime(inp)
-        val arrivalTime = readDateTime(inp)
+        val departureTime = dtReader.read(inp)
+        val arrivalTime = dtReader.read(inp)
         val originPlatform = inp.readInt()
         val destinationPlatform = inp.readInt()
         val delay = inp.readInt()
@@ -272,7 +315,7 @@ internal object TimetableBinaryCodec {
         val composition = if ((bits and 512) != 0) {
             val cars = readNullableInt(inp)
             val seats = readNullableInt(inp)
-            val wCount = inp.readInt()
+            val wCount = readBoundedCount(inp, MAX_WAGONS)
             val wagons = ArrayList<Wagon>(wCount)
             for (i in 0 until wCount) {
                 val id = inp.readLong()
@@ -284,17 +327,17 @@ internal object TimetableBinaryCodec {
         } else {
             null
         }
-        val stopCount = inp.readInt()
+        val stopCount = readBoundedCount(inp, MAX_STOPS)
         val stops = ArrayList<StopStation>(stopCount)
         for (i in 0 until stopCount) {
             val sid = inp.readInt()
-            val arr = readDateTime(inp)
-            val dep = readDateTime(inp)
+            val arr = dtReader.read(inp)
+            val dep = dtReader.read(inp)
             val plat = inp.readInt()
             val sb = inp.readUnsignedByte()
             stops.add(StopStation(sid, arr, dep, plat, (sb and 1) != 0, (sb and 2) != 0))
         }
-        val routeCount = inp.readInt()
+        val routeCount = readBoundedCount(inp, MAX_STOPS)
         val routeStations = ArrayList<RouteStation>(routeCount)
         for (i in 0 until routeCount) {
             val sid = inp.readInt()
@@ -331,13 +374,6 @@ internal object TimetableBinaryCodec {
         out.writeInt(dt.toLocalDate().toEpochDay().toInt())
         out.writeInt(dt.toLocalTime().toSecondOfDay())
         out.writeInt(dt.nano)
-    }
-
-    private fun readDateTime(inp: DataInputStream): LocalDateTime {
-        val epochDay = inp.readInt().toLong()
-        val secondOfDay = inp.readInt()
-        val nano = inp.readInt()
-        return LocalDateTime.of(LocalDate.ofEpochDay(epochDay), LocalTime.ofSecondOfDay(secondOfDay.toLong()).withNano(nano))
     }
 
     private fun writeNullableInt(out: DataOutputStream, v: Int?) {

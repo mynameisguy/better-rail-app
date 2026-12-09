@@ -94,7 +94,7 @@ data class RouteItem(
     val isExchange: Boolean get() = trains.size > 1
 
     // Cached hot properties: avoids repeated ZoneId lookups, List allocations, and String concatenations during sort/list render
-    private var cachedDurationMillis: Long = Long.MIN_VALUE
+    @Volatile private var cachedDurationMillis: Long = Long.MIN_VALUE
     val durationMillis: Long
         get() {
             val cached = cachedDurationMillis
@@ -104,7 +104,7 @@ data class RouteItem(
 
     val durationMinutes: Long get() = durationMillis / 60_000L
 
-    private var cachedTrainNumbers: List<Int>? = null
+    @Volatile private var cachedTrainNumbers: List<Int>? = null
     val trainNumbers: List<Int>
         get() = cachedTrainNumbers ?: when (trains.size) {
             1 -> listOf(trains[0].trainNumber)
@@ -112,7 +112,7 @@ data class RouteItem(
             else -> trains.map { it.trainNumber }
         }.also { cachedTrainNumbers = it }
 
-    private var cachedId: String? = null
+    @Volatile private var cachedId: String? = null
 
     /** Train numbers repeat daily, so the departure time tells days apart. */
     val id: String

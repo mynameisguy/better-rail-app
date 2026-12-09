@@ -254,4 +254,25 @@ class TimetableDiskCacheTest {
             server.close()
         }
     }
+
+    @Test
+    fun corruptOversizedCollectionCountReturnsNullWithoutOom() {
+        val dir = tempDir.newFolder("corrupt_cache")
+        val cache = FileTimetableDiskCache(dir)
+        val day = LocalDate.of(2026, 12, 13)
+        val target = File(dir, "3700_2300_2026-12-13_direct.bin")
+        DataOutputStream(target.outputStream()).use { out ->
+            out.writeInt(0x42525443) // MAGIC
+            out.writeInt(1) // VERSION
+            out.writeLong(1_000L) // savedAtMs
+            out.writeInt(1) // 1 route
+            // departure + arrival DateTimes (epochDay, secondOfDay, nano)
+            out.writeInt(day.toEpochDay().toInt()); out.writeInt(8 * 3600); out.writeInt(0)
+            out.writeInt(day.toEpochDay().toInt()); out.writeInt(9 * 3600); out.writeInt(0)
+            out.writeInt(0) // delay
+            out.writeByte(0) // flags (no overtakenBy, no viaStationId)
+            out.writeInt(Int.MAX_VALUE) // corrupt trainCount -> must reject without OOM
+        }
+        assertNull(cache.read("3700", "2300", day, null, nowMs = 2_000L))
+    }
 }

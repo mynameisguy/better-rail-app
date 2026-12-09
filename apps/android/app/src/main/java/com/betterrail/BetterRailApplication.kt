@@ -163,8 +163,6 @@ class BetterRailApplication : Application(), Configuration.Provider, SingletonIm
                 }
             }
             PerfTrace.async("BR:ready") {
-                // The bundled station list is compiled into Kotlin and ready immediately
-                val stationList = async { PerfTrace.section("BR:ready.stations") { stations.get().stations } }
                 guard("migration") { PerfTrace.async("BR:ready.legacyMigration") { LegacyMigration.ensureMigrated(this@BetterRailApplication) } }
                 guard("rides") { PerfTrace.async("BR:ready.rides") { rides.get().initialize() } }
                 // A "delete all data" the process died in finishes before anything shows
@@ -175,7 +173,6 @@ class BetterRailApplication : Application(), Configuration.Provider, SingletonIm
                 // A force stop drops the app's alarms without telling it; rescheduling is idempotent otherwise
                 guard("alarmRestore") { PerfTrace.async("BR:ready.alarmRestore") { ArrivalAlarmScheduler.restore(this@BetterRailApplication) } }
                 guard("alarms") { PerfTrace.async("BR:ready.alarms") { alarms.get().refresh() } }
-                guard("stations") { stationList.await() }
             }
             Unit
         }
@@ -189,6 +186,9 @@ class BetterRailApplication : Application(), Configuration.Provider, SingletonIm
             if (!fastStartup) {
                 // On first launch, upgrade, or interrupted reset, wait for migration/reset before reading user stores
                 withTimeoutOrNull(READY_TIMEOUT_MS) { runCatching { ready.await() } }
+            } else {
+                // Ensure cached feature flags (e.g. force-update gate) are published before frame 1 even when ready runs concurrently
+                Telemetry.publishCachedFlags(this@BetterRailApplication)
             }
             userData.get().startPublishing(scope)
             vouchers.get().startPublishing()

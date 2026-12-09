@@ -914,70 +914,71 @@ internal object TimetableStreamParser {
             if (len > strBuf.size) strBuf = ByteArray(maxOf(len * 2, 128))
             if (len > 0) System.arraycopy(b, start, strBuf, 0, len)
             pos = p
-            var hasEscapes = false
-            val chars = if (pos < lim && b[pos] == '\\'.code.toByte()) {
-                hasEscapes = true
-                StringBuilder(len + 16).apply {
-                    if (len > 0) append(String(strBuf, 0, len, Charsets.UTF_8))
-                }
-            } else {
-                null
+            if (pos < lim && b[pos] == '\\'.code.toByte()) {
+                val sb = StringBuilder(len + 16)
+                if (len > 0) sb.append(String(strBuf, 0, len, Charsets.UTF_8))
+                return readEscapedStringRemainder(sb)
             }
-            if (hasEscapes) {
-                val sb = chars!!
-                while (true) {
-                    val ch = nextByte()
-                    if (ch < 0) throw EOFException("Unterminated string")
-                    if (ch == '"'.code) return sb.toString()
-                    if (ch == '\\'.code) {
-                        sb.append(readEscapedChar())
-                    } else if (ch < 0x80) {
-                        sb.append(ch.toChar())
-                    } else {
-                        // Collect UTF-8 multibyte sequence
-                        sb.append(readUtf8Char(ch))
-                    }
+            while (true) {
+                if (pos >= limit && !fill()) throw EOFException("Unterminated string")
+                val ch = buf[pos++]
+                if (ch == '"'.code.toByte()) return String(strBuf, 0, len, Charsets.UTF_8)
+                if (ch == '\\'.code.toByte()) {
+                    val sb = StringBuilder(len + 16)
+                    if (len > 0) sb.append(String(strBuf, 0, len, Charsets.UTF_8))
+                    sb.append(readEscapedChar())
+                    return readEscapedStringRemainder(sb)
                 }
-            } else {
-                while (true) {
-                    if (pos >= limit && !fill()) throw EOFException("Unterminated string")
-                    val ch = buf[pos++]
-                    if (ch == '"'.code.toByte()) return String(strBuf, 0, len, Charsets.UTF_8)
-                    if (ch == '\\'.code.toByte()) {
-                        val sb = StringBuilder(len + 16)
-                        if (len > 0) sb.append(String(strBuf, 0, len, Charsets.UTF_8))
-                        sb.append(readEscapedChar())
-                        while (true) {
-                            val next = nextByte()
-                            if (next < 0) throw EOFException("Unterminated string")
-                            if (next == '"'.code) return sb.toString()
-                            if (next == '\\'.code) sb.append(readEscapedChar())
-                            else if (next < 0x80) sb.append(next.toChar())
-                            else sb.append(readUtf8Char(next))
-                        }
-                    }
-                    if (len >= strBuf.size) strBuf = strBuf.copyOf(strBuf.size * 2)
-                    strBuf[len++] = ch
+                if (len >= strBuf.size) strBuf = strBuf.copyOf(strBuf.size * 2)
+                strBuf[len++] = ch
+            }
+        }
+
+        private fun readEscapedStringRemainder(sb: StringBuilder): String {
+            while (true) {
+                val ch = nextByte()
+                if (ch < 0) throw EOFException("Unterminated string")
+                if (ch == '"'.code) return sb.toString()
+                if (ch == '\\'.code) {
+                    sb.append(readEscapedChar())
+                } else if (ch < 0x80) {
+                    sb.append(ch.toChar())
+                } else {
+                    appendUtf8(sb, ch)
                 }
             }
         }
 
-        private fun readUtf8Char(first: Int): Char {
-            return when {
+        private fun nextUtf8Continuation(): Int {
+            val b = nextByte()
+            if (b < 0) throw EOFException("Truncated UTF-8 sequence")
+            return b and 0x3F
+        }
+
+        private fun appendUtf8(sb: StringBuilder, first: Int) {
+            when {
                 first and 0xE0 == 0xC0 -> {
-                    val b2 = nextByte()
-                    (((first and 0x1F) shl 6) or (b2 and 0x3F)).toChar()
+                    val b2 = nextUtf8Continuation()
+                    sb.append((((first and 0x1F) shl 6) or b2).toChar())
                 }
                 first and 0xF0 == 0xE0 -> {
-                    val b2 = nextByte()
-                    val b3 = nextByte()
-                    (((first and 0x0F) shl 12) or ((b2 and 0x3F) shl 6) or (b3 and 0x3F)).toChar()
+                    val b2 = nextUtf8Continuation()
+                    val b3 = nextUtf8Continuation()
+                    sb.append((((first and 0x0F) shl 12) or (b2 shl 6) or b3).toChar())
                 }
-                else -> {
-                    // 4-byte UTF-8 surrogate pair — rare; decode via UTF-8
-                    val b2 = nextByte(); val b3 = nextByte(); val b4 = nextByte()
-                    String(byteArrayOf(first.toByte(), b2.toByte(), b3.toByte(), b4.toByte()), Charsets.UTF_8)[0]
+                first and 0xF8 == 0xF0 -> {
+                    val b2 = nextUtf8Continuation()
+                    val b3 = nextUtf8Continuation()
+                    val b4 = nextUtf8Continuation()
+                    val cp = ((first and 0x07) shl 18) or (b2 shl 12) or (b3 shl 6) or b4
+                    if (Character.isValidCodePoint(cp) && cp > 0xFFFF) {
+                        sb.append(Character.highSurrogate(cp))
+                        sb.append(Character.lowSurrogate(cp))
+                    } else {
+                        sb.append('\uFFFD')
+                    }
                 }
+                else -> sb.append('\uFFFD')
             }
         }
 
