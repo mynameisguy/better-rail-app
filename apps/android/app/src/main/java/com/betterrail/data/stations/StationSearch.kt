@@ -266,7 +266,6 @@ class StationSearch(private val stations: List<Station>) {
             val expectedLocation = 0
             var currentThreshold = THRESHOLD
             var bestLocation = expectedLocation
-            val invPatternLen = 1.0 / patternLen
 
             var index = text.indexOf(pattern, bestLocation)
             while (index > -1) {

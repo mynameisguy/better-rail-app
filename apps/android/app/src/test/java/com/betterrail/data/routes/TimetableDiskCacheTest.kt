@@ -1,6 +1,5 @@
 package com.betterrail.data.routes
 
-import com.betterrail.data.api.RailApiService
 import com.betterrail.data.cache.QueryClient
 import com.betterrail.data.stations.StationsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -11,12 +10,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -25,8 +22,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import retrofit2.Retrofit
-import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -194,14 +189,7 @@ class TimetableDiskCacheTest {
         val stations = StationsRepository()
         val okHttp = OkHttpClient()
         val baseUrl = server.url("/api/v1/").toString()
-        val apiJson = Json { ignoreUnknownKeys = true; coerceInputValues = true; explicitNulls = false }
-        val service = Retrofit.Builder()
-            .baseUrl(baseUrl)
-            .client(okHttp)
-            .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(RailApiService::class.java)
-        val api = RouteApi(service, stations, okHttp, baseUrl)
+        val api = RouteApi(stations, okHttp, baseUrl)
 
         var nowMs = 1_797_150_000_000L
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)

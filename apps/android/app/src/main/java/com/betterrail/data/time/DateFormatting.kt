@@ -211,18 +211,9 @@ object DateFormatting {
         if (days == 0L) {
             if (hours == 0L) return if (minutes > 0L) unit(minutes, Unit.Minute, language) else ""
             if (minutes == 0L) return unit(hours, Unit.Hour, language)
-            val delimiter = when (language) {
-                AppLanguage.Hebrew -> " ו- "
-                AppLanguage.Arabic -> " و- "
-                else -> " "
-            }
-            return unit(hours, Unit.Hour, language) + delimiter + unit(minutes, Unit.Minute, language)
+            return unit(hours, Unit.Hour, language) + durationDelimiter(language) + unit(minutes, Unit.Minute, language)
         }
-        val delimiter = when (language) {
-            AppLanguage.Hebrew -> " ו- "
-            AppLanguage.Arabic -> " و- "
-            else -> " "
-        }
+        val delimiter = durationDelimiter(language)
         val sb = StringBuilder(32)
         sb.append(unit(days, Unit.Day, language))
         if (hours > 0) sb.append(delimiter).append(unit(hours, Unit.Hour, language))
@@ -230,14 +221,19 @@ object DateFormatting {
         return sb.toString()
     }
 
+    private fun durationDelimiter(language: AppLanguage): String = when (language) {
+        AppLanguage.Hebrew -> " ו- "
+        AppLanguage.Arabic -> " و- "
+        else -> " "
+    }
+
     /** date-fns `formatDuration` with the default space delimiter (exchange waiting time). */
     fun plainDuration(totalMinutes: Long, language: AppLanguage): String {
         val hours = totalMinutes / 60
         val minutes = totalMinutes % 60
-        return buildList {
-            if (hours > 0) add(unit(hours, Unit.Hour, language))
-            if (minutes > 0) add(unit(minutes, Unit.Minute, language))
-        }.joinToString(" ")
+        if (hours <= 0L) return if (minutes > 0L) unit(minutes, Unit.Minute, language) else ""
+        if (minutes <= 0L) return unit(hours, Unit.Hour, language)
+        return unit(hours, Unit.Hour, language) + " " + unit(minutes, Unit.Minute, language)
     }
 
     private enum class Unit { Day, Hour, Minute }

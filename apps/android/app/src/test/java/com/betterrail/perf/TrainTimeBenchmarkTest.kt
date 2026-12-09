@@ -29,7 +29,6 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Retrofit
@@ -69,6 +68,7 @@ class TrainTimeBenchmarkTest {
         val extra: String = "",
     )
 
+    @Suppress("DEPRECATION")
     private fun threadAllocatedBytes(): Long {
         val bean = ManagementFactory.getThreadMXBean()
         return if (bean is com.sun.management.ThreadMXBean && bean.isThreadAllocatedMemorySupported) {
@@ -196,23 +196,26 @@ class TrainTimeBenchmarkTest {
         diskCache: com.betterrail.data.routes.TimetableCacheStore? = null,
         useLegacyRetrofit: Boolean = false,
     ): Pair<OkHttpClient, RouteRepository> {
-        val apiJson = Json {
-            ignoreUnknownKeys = true
-            coerceInputValues = true
-            encodeDefaults = true
-            explicitNulls = false
-        }
         val okHttp = OkHttpClient.Builder()
-            .socketFactory(com.betterrail.di.AppModule.TcpNoDelaySocketFactory)
             .callTimeout(30, TimeUnit.SECONDS)
             .build()
-        val retrofit = Retrofit.Builder()
-            .baseUrl(baseUrl)
-            .client(okHttp)
-            .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
-            .build()
-        val service = retrofit.create(RailApiService::class.java)
-        val api = if (useLegacyRetrofit) RouteApi(service, stations) else RouteApi(service, stations, okHttp, baseUrl)
+        val api = if (useLegacyRetrofit) {
+            val apiJson = Json {
+                ignoreUnknownKeys = true
+                coerceInputValues = true
+                encodeDefaults = true
+                explicitNulls = false
+            }
+            val service = Retrofit.Builder()
+                .baseUrl(baseUrl)
+                .client(okHttp)
+                .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
+                .build()
+                .create(RailApiService::class.java)
+            RouteApi(service, stations)
+        } else {
+            RouteApi(stations, okHttp, baseUrl)
+        }
         val client = QueryClient(scope = scope)
         return okHttp to RouteRepository(api, client, diskCache, System::currentTimeMillis)
     }
@@ -440,13 +443,7 @@ class TrainTimeBenchmarkTest {
                 seedHttp.connectionPool.evictAll()
 
                 val reopenHttp = OkHttpClient.Builder().callTimeout(30, TimeUnit.SECONDS).build()
-                val reopenService = Retrofit.Builder()
-                    .baseUrl(baseUrl)
-                    .client(reopenHttp)
-                    .addConverterFactory(Json { ignoreUnknownKeys = true; coerceInputValues = true }.asConverterFactory("application/json".toMediaType()))
-                    .build()
-                    .create(RailApiService::class.java)
-                val reopenApi = RouteApi(reopenService, stations, reopenHttp, baseUrl)
+                val reopenApi = RouteApi(stations, reopenHttp, baseUrl)
                 var reopenShift = 10L
                 results += measure(
                     "cold_process_reopen_80ms_rtt",

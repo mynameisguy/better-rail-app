@@ -26,19 +26,25 @@ import kotlin.coroutines.resumeWithException
 
 /** Fetches a service day's routes and shapes them for the UI, as `route-api.ts` does. */
 @Singleton
-class RouteApi internal constructor(
-    private val service: RailApiService,
+class RouteApi private constructor(
+    private val service: RailApiService?,
     private val stations: StationsRepository,
     private val okHttp: OkHttpClient?,
     private val baseUrl: String,
 ) {
     @Inject constructor(
-        service: RailApiService,
         stations: StationsRepository,
         okHttp: OkHttpClient,
-    ) : this(service, stations, okHttp, SERVER_BASE_URL)
+    ) : this(null, stations, okHttp, SERVER_BASE_URL)
 
-    /** Unit-test constructor that exercises the Retrofit [RailApiService] path. */
+    /** Streaming constructor with a custom base URL (e.g. MockWebServer tests). */
+    internal constructor(
+        stations: StationsRepository,
+        okHttp: OkHttpClient,
+        baseUrl: String,
+    ) : this(null, stations, okHttp, baseUrl)
+
+    /** Unit-test constructor that exercises the legacy Retrofit [RailApiService] path. */
     constructor(service: RailApiService, stations: StationsRepository) : this(service, stations, null, SERVER_BASE_URL)
 
     suspend fun getRoutes(
@@ -52,8 +58,9 @@ class RouteApi internal constructor(
         if (client != null) {
             return getRoutesStreaming(client, originId, destinationId, date, hour, time.toLocalDate(), viaStationId)
         }
+        val legacy = requireNotNull(service) { "RouteApi requires either OkHttpClient or RailApiService" }
         val response = PerfTrace.async("BR:searchTrains") {
-            service.searchTrains(
+            legacy.searchTrains(
                 SearchTrainsRequest(
                     fromStation = originId.toInt(),
                     toStation = destinationId.toInt(),

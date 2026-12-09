@@ -1,7 +1,6 @@
 package com.betterrail.data.api
 
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
 import retrofit2.http.Body
 import retrofit2.http.POST
 

@@ -3,7 +3,6 @@ package com.betterrail.di
 import android.content.Context
 import android.util.Log
 import com.betterrail.BuildConfig
-import com.betterrail.data.api.RailApiService
 import com.betterrail.data.api.RailRequestLogger
 import com.betterrail.data.cache.QueryClient
 import com.betterrail.data.routes.FileTimetableDiskCache
@@ -83,34 +82,16 @@ object AppModule {
     @Provides
     @Singleton
     fun okHttp(): OkHttpClient = OkHttpClient.Builder()
-        .socketFactory(TcpNoDelaySocketFactory)
         .callTimeout(30, TimeUnit.SECONDS)
         .apply { if (BuildConfig.DEBUG) addInterceptor(RailRequestLogger) }
         .addInterceptor(com.betterrail.PerfTrace.HttpInterceptor)
         .build()
-
-    /** Disables Nagle's algorithm so small HTTP POST header+body writes never stall 40 ms on server Delayed-ACK. */
-    internal object TcpNoDelaySocketFactory : javax.net.SocketFactory() {
-        private val delegate = getDefault()
-        private fun java.net.Socket.configure() = apply { runCatching { tcpNoDelay = true } }
-        override fun createSocket() = delegate.createSocket().configure()
-        override fun createSocket(host: String, port: Int) = delegate.createSocket(host, port).configure()
-        override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) =
-            delegate.createSocket(host, port, localHost, localPort).configure()
-        override fun createSocket(host: java.net.InetAddress, port: Int) = delegate.createSocket(host, port).configure()
-        override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int) =
-            delegate.createSocket(address, port, localAddress, localPort).configure()
-    }
 
     private fun retrofit(client: OkHttpClient) = Retrofit.Builder()
         .baseUrl(SERVER_BASE_URL)
         .client(client)
         .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
         .build()
-
-    @Provides
-    @Singleton
-    fun railApi(client: OkHttpClient): RailApiService = retrofit(client).create(RailApiService::class.java)
 
     @Provides
     @Singleton

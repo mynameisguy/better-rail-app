@@ -11,7 +11,6 @@ import kotlin.math.abs
 // ---------------------------------------------------------------------------
 
 private const val MINUTE_MS = 60_000L
-private const val NANOS_PER_SECOND = 1_000_000_000L
 private const val NANOS_PER_MILLI = 1_000_000L
 private const val WINDOW_MS = 59 * MINUTE_MS
 
