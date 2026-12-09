@@ -2,6 +2,12 @@ package com.betterrail
 
 import android.app.Application
 import android.util.Log
+import androidx.work.Configuration
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.request.ImageRequest
+import coil3.request.allowRgb565
 import com.betterrail.alarm.ArrivalAlarmScheduler
 import com.betterrail.alarm.ArrivalAlarmService
 import com.betterrail.data.device.DeviceSync
@@ -10,11 +16,13 @@ import com.betterrail.data.push.PushTokens
 import com.betterrail.data.recurring.RecurringRidesRepository
 import com.betterrail.data.ride.ArrivalAlarms
 import com.betterrail.data.ride.RideRepository
+import com.betterrail.data.routes.RouteRepository
 import com.betterrail.data.stations.StationsRepository
 import com.betterrail.data.prefs.AppStores
 import com.betterrail.data.prefs.DataReset
 import com.betterrail.data.prefs.ResetMarkers
 import com.betterrail.data.prefs.UserDataRepository
+import com.betterrail.data.time.IsraelTime
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,10 +61,21 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltAndroidApp
-class BetterRailApplication : Application() {
+class BetterRailApplication : Application(), Configuration.Provider, SingletonImageLoader.Factory {
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            // Cuts opaque station photo bitmap memory in half (2 B/px vs 4 B/px) and doubles GPU upload speed;
+            // Coil automatically keeps ARGB_8888 for images with an alpha channel.
+            .allowRgb565(true)
+            .build()
 
     // Lazy: built on the startup's IO thread (or where first needed), not in Hilt's injection on the main thread
     @Inject lateinit var stations: Lazy<StationsRepository>
+    @Inject lateinit var routes: Lazy<RouteRepository>
     @Inject lateinit var rides: Lazy<RideRepository>
     @Inject lateinit var alarms: Lazy<ArrivalAlarms>
     @Inject lateinit var recurring: Lazy<RecurringRidesRepository>
@@ -130,6 +149,8 @@ class BetterRailApplication : Application() {
         // (an upgrade woke the app without a screen) is the first activity's
         runCatching { AppLocale.restoreOnMainThread(this) }
         scope.launch { screenLaunch.complete(startedForScreen()) }
+        // Fast path: once legacy migration finished and no reset is pending, UI snapshots can load in parallel with ready
+        val fastStartup = LegacyMigration.isAlreadyMigratedFast(this) && !ResetMarkers.isInProgress(this)
         ready = scope.async {
             // Every step is guarded: one that fails is logged and retried later, it never keeps the app from starting
             suspend fun guard(name: String, block: suspend () -> Unit) {
@@ -142,19 +163,16 @@ class BetterRailApplication : Application() {
                 }
             }
             PerfTrace.async("BR:ready") {
-                // The bundled station list doesn't depend on anything below
-                val stationList = async { PerfTrace.section("BR:ready.stations") { stations.get().stations } }
                 guard("migration") { PerfTrace.async("BR:ready.legacyMigration") { LegacyMigration.ensureMigrated(this@BetterRailApplication) } }
                 guard("rides") { PerfTrace.async("BR:ready.rides") { rides.get().initialize() } }
                 // A "delete all data" the process died in finishes before anything shows
                 guard("reset") { PerfTrace.async("BR:ready.dataReset") { if (resetMarkers.get().inProgress) dataReset.get().resumeIfInterrupted() } }
                 // The RN widget's once-a-minute alarm goes before an upgrade's receivers finish (they await this)
-                guard("widgets") { PerfTrace.async("BR:ready.widgets") { widgets.get().removeLegacyLeftovers() } }
+                guard("widgets") { PerfTrace.async("BR:ready.widgets") { WidgetRepository.removeLegacyLeftoversIfNeeded(this@BetterRailApplication) } }
                 Telemetry.publishCachedFlags(this@BetterRailApplication)
                 // A force stop drops the app's alarms without telling it; rescheduling is idempotent otherwise
                 guard("alarmRestore") { PerfTrace.async("BR:ready.alarmRestore") { ArrivalAlarmScheduler.restore(this@BetterRailApplication) } }
                 guard("alarms") { PerfTrace.async("BR:ready.alarms") { alarms.get().refresh() } }
-                guard("stations") { stationList.await() }
             }
             Unit
         }
@@ -165,15 +183,23 @@ class BetterRailApplication : Application() {
                     for (font in listOf(R.font.heebo_regular, R.font.heebo_medium, R.font.heebo_bold)) runCatching { resources.getFont(font) }
                 }
             }
-            // The splash never waits forever: past this the first frame draws with what's there
-            withTimeoutOrNull(READY_TIMEOUT_MS) { runCatching { ready.await() } }
-            // Read after the import and the reset, so the first frame never shows a value they were about to replace
+            if (!fastStartup) {
+                // On first launch, upgrade, or interrupted reset, wait for migration/reset before reading user stores
+                withTimeoutOrNull(READY_TIMEOUT_MS) { runCatching { ready.await() } }
+            } else {
+                // Ensure cached feature flags (e.g. force-update gate) are published before frame 1 even when ready runs concurrently
+                Telemetry.publishCachedFlags(this@BetterRailApplication)
+            }
             userData.get().startPublishing(scope)
             vouchers.get().startPublishing()
             PerfTrace.async("BR:ready.userData") {
                 withTimeoutOrNull(UI_WARMUP_MS) {
-                    userData.get().awaitSnapshots()
-                    vouchers.get().awaitSnapshot()
+                    val snapshots = async { userData.get().awaitSnapshots() }
+                    val voucherSnapshot = async { vouchers.get().awaitSnapshot() }
+                    snapshots.await()
+                    // Start hydrating the saved route from disk cache (~1 ms) + streaming live refresh before first frame
+                    launchStartupRouteWarmup()
+                    voucherSnapshot.await()
                     fonts.await()
                 }
             }
@@ -181,6 +207,8 @@ class BetterRailApplication : Application() {
         }
         scope.launch {
             awaitFirstFrame()
+            // Warm the fuzzy station search index off the main thread so the first keystroke is instant
+            launch(Dispatchers.Default) { stations.get().warmSearch() }
             // Expired vouchers are already hidden when read; this only drops them from the store
             vouchers.get().prune()
         }
@@ -240,12 +268,34 @@ class BetterRailApplication : Application() {
             val stores = AppStores.get(this@BetterRailApplication)
             stores.favorites.data.catch { }.distinctUntilChanged().collect { favorites ->
                 // While the RN favorites aren't imported, an empty list would disable the rider's pinned shortcuts
-                val imported = runCatching { LegacyMigration.resolved(stores.migration.data.first(), stores.ledger, "favorites") }.getOrDefault(false)
+                val imported = LegacyMigration.isAlreadyMigratedFast(this@BetterRailApplication) ||
+                    runCatching { LegacyMigration.resolved(stores.migration.data.first(), stores.ledger, "favorites") }.getOrDefault(false)
                 if (imported) HomeShortcuts.publish(this@BetterRailApplication, favorites.routes, stations.get())
             }
         }
         // A stop's alarm stopped ringing (it may have been the last): the ride's alarm follows without waiting to resume
         ArrivalAlarmService.stopListeners.add { if (ready.isCompleted) scope.launch { alarms.get().refresh() } }
+    }
+
+    /**
+     * Kicks off timetable disk-cache hydration + live streaming refresh and station photo pre-decoding as soon as the
+     * saved route plan is known — overlapping with splash teardown and first-frame Compose layout.
+     */
+    private fun launchStartupRouteWarmup() {
+        val plan = userData.get().lastRoutePlan ?: return
+        val originId = plan.origin?.id ?: return
+        val destinationId = plan.destination?.id ?: return
+        if (originId == destinationId || userData.get().linkInProgress.value) return
+        scope.launch {
+            if (!screenLaunch.await() || userData.get().linkInProgress.value) return@launch
+            val repo = stations.get()
+            runCatching {
+                val loader = SingletonImageLoader.get(this@BetterRailApplication)
+                repo[originId]?.imageUri?.let { loader.enqueue(ImageRequest.Builder(this@BetterRailApplication).data(it).build()) }
+                repo[destinationId]?.imageUri?.let { loader.enqueue(ImageRequest.Builder(this@BetterRailApplication).data(it).build()) }
+            }
+            routes.get().warmStartupRoute(originId, destinationId, IsraelTime.now())
+        }
     }
 
     @Volatile private var shownDisplay: Pair<com.betterrail.data.stations.AppLanguage, Boolean>? = null
@@ -266,7 +316,7 @@ class BetterRailApplication : Application() {
         deviceSync.get().sync()
         WidgetUpdates.redraw(this)
         publishWidgetPreviews()
-        Channels.ensureAppChannels(this)
+        Channels.ensureAppChannels(this, force = true)
         ArrivalAlarmService.createChannel(this)
         rides.get().controller.rerender()
         runCatching { HomeShortcuts.publish(this, AppStores.get(this).favorites.data.first().routes, stations.get()) }

@@ -3,9 +3,10 @@ package com.betterrail.di
 import android.content.Context
 import android.util.Log
 import com.betterrail.BuildConfig
-import com.betterrail.data.api.RailApiService
 import com.betterrail.data.api.RailRequestLogger
 import com.betterrail.data.cache.QueryClient
+import com.betterrail.data.routes.FileTimetableDiskCache
+import com.betterrail.data.routes.TimetableCacheStore
 import com.betterrail.data.telemetry.Telemetry
 import com.betterrail.data.fares.FaresService
 import com.betterrail.data.vouchers.FakeVoucherBackend
@@ -24,6 +25,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 import com.betterrail.data.device.DeviceApi
@@ -67,6 +69,11 @@ object AppModule {
 
     @Provides
     @Singleton
+    fun timetableCache(@ApplicationContext context: Context): TimetableCacheStore =
+        FileTimetableDiskCache(File(context.cacheDir, "timetable_v1"))
+
+    @Provides
+    @Singleton
     fun queryClient(): QueryClient = QueryClient(
         log = if (BuildConfig.DEBUG) { message -> Log.i("QueryCache", message) } else null,
         onError = Telemetry::reportQueryError,
@@ -85,10 +92,6 @@ object AppModule {
         .client(client)
         .addConverterFactory(apiJson.asConverterFactory("application/json".toMediaType()))
         .build()
-
-    @Provides
-    @Singleton
-    fun railApi(client: OkHttpClient): RailApiService = retrofit(client).create(RailApiService::class.java)
 
     @Provides
     @Singleton

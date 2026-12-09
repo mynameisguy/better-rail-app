@@ -199,12 +199,27 @@ object LegacyMigration {
     fun syncAuthoritative(state: MigrationState, ledger: StoreLedger) =
         resolved(state, ledger, "recurringRides") && resolved(state, ledger, IDENTITY) && !ledger.isDamaged("recurringRides")
 
+    private const val FAST_PREFS = "legacy_migration_fast"
+    private const val FAST_KEY = "done_version"
+
+    /** Fast check (plain SharedPreferences) for launches after migration v[VERSION] and ride-copy cleanup have completed. */
+    fun isAlreadyMigratedFast(context: Context): Boolean =
+        context.getSharedPreferences(FAST_PREFS, Context.MODE_PRIVATE).getInt(FAST_KEY, 0) >= VERSION
+
+    private fun markMigratedFast(context: Context) {
+        context.getSharedPreferences(FAST_PREFS, Context.MODE_PRIVATE).edit().putInt(FAST_KEY, VERSION).apply()
+    }
+
     /** Runs the import if it hasn't completed; callers wait for a run in progress. Call off the main thread. */
     suspend fun ensureMigrated(context: Context) = mutex.withLock {
+        if (isAlreadyMigratedFast(context)) return@withLock
         val stores = AppStores.get(context)
         // An earlier import copied the RN ride into the flags; the live copy is the preferences', so this one goes
-        runCatching { stores.appFlags.updateData { if (it.hasRideCopy) it.withoutRideCopy() else it } }
-        if (stores.migration.data.first().version >= VERSION) return@withLock
+        val flagsCleaned = runCatching { stores.appFlags.updateData { if (it.hasRideCopy) it.withoutRideCopy() else it } }.isSuccess
+        if (stores.migration.data.first().version >= VERSION) {
+            if (flagsCleaned) markMigratedFast(context)
+            return@withLock
+        }
         val result = runCatching {
             LegacyMigrator(
                 AndroidLegacySources(context),
@@ -214,7 +229,10 @@ object LegacyMigration {
             ).run()
         }
         triedThisProcess = true
-        result.onSuccess { Log.i(TAG, "Migration v$VERSION: ${it.report} (complete=${it.version >= VERSION})") }
+        result.onSuccess {
+            Log.i(TAG, "Migration v$VERSION: ${it.report} (complete=${it.version >= VERSION})")
+            if (flagsCleaned && it.version >= VERSION) markMigratedFast(context)
+        }
             .onFailure { Log.e(TAG, "Migration failed; it retries on the next launch", it) }
     }
 }

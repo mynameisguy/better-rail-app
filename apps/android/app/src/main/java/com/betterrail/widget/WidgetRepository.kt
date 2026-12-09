@@ -188,24 +188,32 @@ class WidgetRepository @Inject constructor(
      * What the RN widget left behind: its Room cache, display and navigation preferences, and its once-a-minute
      * alarm, which would otherwise keep firing at a receiver that no longer exists.
      */
-    fun removeLegacyLeftovers() {
-        val database = context.getDatabasePath("widget_database")
-        if (database.exists()) {
-            for (suffix in listOf("", "-journal", "-wal", "-shm")) File(database.path + suffix).delete()
-        }
-        for (name in listOf("widget_display_state", "widget_navigation")) context.deleteSharedPreferences(name)
-        val legacyAlarm = Intent().setComponent(ComponentName(context.packageName, "com.betterrail.widget.scheduler.WidgetUpdateReceiver"))
-            .setAction("com.betterrail.widget.UPDATE_ALL_WIDGETS")
-        PendingIntent.getBroadcast(context, 0, legacyAlarm, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { pending ->
-            context.getSystemService(AlarmManager::class.java)?.cancel(pending)
-            pending.cancel()
-        }
-    }
+    fun removeLegacyLeftovers() = removeLegacyLeftoversIfNeeded(context)
 
-    private companion object {
-        const val TAG = "Widgets"
-        const val PHOTO_WIDTH = 400
-        const val PHOTO_CACHE_BYTES = 4 * 1024 * 1024
-        const val FAILURE_BACKOFF_MS = 5 * 60_000L
+    companion object {
+        private const val TAG = "Widgets"
+        private const val PHOTO_WIDTH = 400
+        private const val PHOTO_CACHE_BYTES = 4 * 1024 * 1024
+        private const val FAILURE_BACKOFF_MS = 5 * 60_000L
+        private const val LEGACY_CLEANUP_PREFS = "widget_legacy_cleanup"
+        private const val LEGACY_CLEANUP_DONE = "done"
+
+        /** Runs the one-time RN widget cleanup without instantiating [WidgetRepository] on subsequent launches. */
+        fun removeLegacyLeftoversIfNeeded(context: Context) {
+            val prefs = context.getSharedPreferences(LEGACY_CLEANUP_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getBoolean(LEGACY_CLEANUP_DONE, false)) return
+            val database = context.getDatabasePath("widget_database")
+            if (database.exists()) {
+                for (suffix in listOf("", "-journal", "-wal", "-shm")) File(database.path + suffix).delete()
+            }
+            for (name in listOf("widget_display_state", "widget_navigation")) context.deleteSharedPreferences(name)
+            val legacyAlarm = Intent().setComponent(ComponentName(context.packageName, "com.betterrail.widget.scheduler.WidgetUpdateReceiver"))
+                .setAction("com.betterrail.widget.UPDATE_ALL_WIDGETS")
+            PendingIntent.getBroadcast(context, 0, legacyAlarm, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { pending ->
+                context.getSystemService(AlarmManager::class.java)?.cancel(pending)
+                pending.cancel()
+            }
+            prefs.edit().putBoolean(LEGACY_CLEANUP_DONE, true).apply()
+        }
     }
 }

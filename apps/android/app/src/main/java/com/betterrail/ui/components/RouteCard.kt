@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -25,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -41,6 +43,9 @@ import com.betterrail.ui.currentLanguage
 import com.betterrail.ui.uppercaseInApp
 import com.betterrail.ui.theme.BetterRailTheme
 import com.betterrail.ui.use12HourClock
+
+private val CardShape = RoundedCornerShape(8.dp)
+private val BadgeShape = RoundedCornerShape(6.dp)
 
 @Composable
 fun changesText(changes: Int): String = when (changes) {
@@ -74,11 +79,11 @@ fun RouteCard(
     val arrival = route.trains.last().arrivalTime
     val isOvertaken = route.overtakenBy != null
     val showRouteBadge = isOvertaken || (route.isMuchShorter && !route.isMuchLonger && !hideSlowTrains)
-    val crowded = !route.isCancelled && listOf(showRouteBadge, route.delay > 0, stops > 0).count { it } > 1
+    val badgeCount = (if (showRouteBadge) 1 else 0) + (if (route.delay > 0) 1 else 0) + (if (stops > 0) 1 else 0)
+    val crowded = !route.isCancelled && badgeCount > 1
     // "12:08 PM" needs the room the dashed lines take at the default font size
     val showDashedLine = !crowded && !twelveHour
 
-    val shape = RoundedCornerShape(8.dp)
     val background = previewBackground ?: when {
         isActiveRide -> colors.greenBackground
         voucherLabel != null -> colors.voucherBackground
@@ -91,10 +96,10 @@ fun RouteCard(
             .heightIn(min = if (showHeader) 95.dp else 75.dp)
             .alpha(if (isPast) 0.4f else 1f)
             .pressScale(onClick, onLongClick, activeScale = 0.97f)
-            .shadow(1.dp, shape)
-            .background(background, shape)
-            .then(if (voucherLabel != null) Modifier.border(1.dp, colors.voucherBorder, shape) else Modifier)
-            .clip(shape)
+            .shadow(1.dp, CardShape)
+            .background(background, CardShape)
+            .then(if (voucherLabel != null) Modifier.border(1.dp, colors.voucherBorder, CardShape) else Modifier)
+            .clip(CardShape)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
@@ -180,14 +185,20 @@ private fun DashedMiddle(showDashes: Boolean, modifier: Modifier, middle: @Compo
 @Composable
 private fun DashedLine(modifier: Modifier) {
     val color = BetterRailTheme.colors.dim
+    val density = LocalDensity.current
+    val dashEffect = remember(density) {
+        val dashPx = with(density) { 5.dp.toPx() }
+        PathEffect.dashPathEffect(floatArrayOf(dashPx, dashPx))
+    }
+    val strokePx = remember(density) { with(density) { 2.dp.toPx() } }
     Canvas(modifier) {
         drawLine(
             color = color,
             start = Offset(0f, size.height / 2),
             end = Offset(size.width, size.height / 2),
             // The RN SVG draws a 4dp stroke on its top edge, so half of it shows
-            strokeWidth = 2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx())),
+            strokeWidth = strokePx,
+            pathEffect = dashEffect,
         )
     }
 }
@@ -255,7 +266,7 @@ private fun RouteIndicators(route: RouteItem, stops: Int, hideShortRouteBadge: B
                     color = colors.greenText,
                     maxLines = 1,
                     modifier = Modifier
-                        .background(if (isActiveRide) colors.contrastedGreenBackground else colors.greenBackground, RoundedCornerShape(6.dp))
+                        .background(if (isActiveRide) colors.contrastedGreenBackground else colors.greenBackground, BadgeShape)
                         .padding(horizontal = 8.dp, vertical = 1.dp),
                 )
             }
@@ -266,7 +277,7 @@ private fun RouteIndicators(route: RouteItem, stops: Int, hideShortRouteBadge: B
                     color = if (colors.isDark) Color(0xFFF5C46B) else Color(0xFF9A5B00),
                     maxLines = 1,
                     modifier = Modifier
-                        .background(if (colors.isDark) Color(0xFF5A4523) else Color(0xFFFFF1D6), RoundedCornerShape(6.dp))
+                        .background(if (colors.isDark) Color(0xFF5A4523) else Color(0xFFFFF1D6), BadgeShape)
                         .padding(horizontal = 8.dp, vertical = 1.dp),
                 )
             }
@@ -285,7 +296,7 @@ fun DelayBadge(text: String, modifier: Modifier = Modifier) {
         style = BetterRailTheme.skin.label(14f, FontWeight.Bold),
         color = colors.whiteText,
         maxLines = 1,
-        modifier = modifier.background(background, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 1.dp),
+        modifier = modifier.background(background, BadgeShape).padding(horizontal = 8.dp, vertical = 1.dp),
     )
 }
 

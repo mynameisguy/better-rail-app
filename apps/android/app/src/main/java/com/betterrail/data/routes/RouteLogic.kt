@@ -1,5 +1,6 @@
 package com.betterrail.data.routes
 
+import androidx.compose.runtime.Immutable
 import com.betterrail.data.time.IsraelTime
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -10,82 +11,277 @@ import kotlin.math.abs
 // ---------------------------------------------------------------------------
 
 private const val MINUTE_MS = 60_000L
+private const val NANOS_PER_MILLI = 1_000_000L
+private const val WINDOW_MS = 59 * MINUTE_MS
 
 /**
  * Flags are relative to the routes compared against, so compute them over every route on display.
- * The comparisons' inputs are computed once per route (one zone conversion each instead of one per pair); the
- * comparisons themselves are the same as [findOvertakingRoute], `isMuchLonger` and `isMuchShorter` of the RN app.
+ *
+ * Runs in O(N log N):
+ * - `isMuchLonger` / `isMuchShorter`: sorts by first-train Israel instant and maintains 4 primitive-array monotonic
+ *   deques (min/max duration for direct and exchange trains) over the symmetric 59-minute sliding window.
+ * - `overtakenBy`: sweeps routes in descending departure order maintaining the best (earliest arrival, earliest
+ *   departure, lowest original index) non-cancelled route per train-count bucket.
+ *
+ * Output is guaranteed identical to the all-pairs reference (`DurationFlagsEquivalenceTest`).
  */
 fun withDurationFlags(routes: List<RouteItem>): List<RouteItem> {
     val n = routes.size
     if (n == 0) return emptyList()
-    // Israel instants of each route's first train departure, as seconds + nanos
+
     val firstSecond = LongArray(n)
     val firstNano = IntArray(n)
-    // Duration.toMillis of the route's elapsed Israel time
     val durationMs = LongArray(n)
     val exchange = BooleanArray(n)
-    // Wall-clock departure/arrival for the overtaking check, compared as LocalDateTime (as findOvertakingRoute does)
-    val departure = arrayOfNulls<LocalDateTime>(n)
-    val arrival = arrayOfNulls<LocalDateTime>(n)
+    val depSec = LongArray(n)
+    val depNano = IntArray(n)
+    val arrSec = LongArray(n)
+    val arrNano = IntArray(n)
     val trainCount = IntArray(n)
     val cancelled = BooleanArray(n)
+    var maxTrains = 1
+
     for (i in 0 until n) {
         val route = routes[i]
-        val first = route.trains[0].departureTime.atZone(IsraelTime.zone).toInstant()
-        firstSecond[i] = first.epochSecond
-        firstNano[i] = first.nano
+        val firstDt = route.trains[0].departureTime
+        firstSecond[i] = IsraelTime.toEpochSecond(firstDt)
+        firstNano[i] = firstDt.nano
         durationMs[i] = route.durationMillis
-        exchange[i] = route.isExchange
-        departure[i] = route.departureTime
-        arrival[i] = route.arrivalTime
-        trainCount[i] = route.trains.size
+        val tc = route.trains.size
+        trainCount[i] = tc
+        if (tc > maxTrains) maxTrains = tc
+        exchange[i] = tc > 1
+        val d = route.departureTime
+        val a = route.arrivalTime
+        depSec[i] = d.toLocalDate().toEpochDay() * 86_400L + d.toLocalTime().toSecondOfDay()
+        depNano[i] = d.nano
+        arrSec[i] = a.toLocalDate().toEpochDay() * 86_400L + a.toLocalTime().toSecondOfDay()
+        arrNano[i] = a.nano
         cancelled[i] = route.isCancelled
     }
-    return List(n) { i ->
-        var longer = false
-        var shorter = false
-        for (j in 0 until n) {
-            if (longer && shorter) break
-            // isOneHourDifference: |Duration.between(a, b).toMillis()| <= 59 min (toMillis truncates toward zero)
-            val seconds = firstSecond[j] - firstSecond[i]
-            // Over an hour apart either way (also keeps the nanosecond product below from overflowing)
-            if (seconds > 3_600 || seconds < -3_600) continue
-            val nanos = seconds * NANOS_PER_SECOND + (firstNano[j] - firstNano[i])
-            if (abs(nanos) / NANOS_PER_MILLI > 59 * MINUTE_MS) continue
-            // A change against a direct train only needs 15 minutes to count, so riders pick the comfortable journey
-            if (!longer) longer = durationMs[i] - durationMs[j] >= (if (exchange[i] && !exchange[j]) 15 else 30) * MINUTE_MS
-            if (!shorter) shorter = durationMs[j] - durationMs[i] >= (if (!exchange[i] && exchange[j]) 15 else 30) * MINUTE_MS
+
+    // --- Part 1: isMuchLonger & isMuchShorter in O(N log N) via 4 flat monotonic deques ---
+    val timeOrder = IntArray(n) { it }
+    sortIndices(timeOrder, 0, n - 1) { a, b ->
+        val c = firstSecond[a].compareTo(firstSecond[b])
+        if (c != 0) c else firstNano[a].compareTo(firstNano[b])
+    }
+
+    fun withinWindow(fromIdx: Int, toIdx: Int): Boolean {
+        val seconds = firstSecond[toIdx] - firstSecond[fromIdx]
+        if (seconds > 3_600L || seconds < -3_600L) return false
+        val ms = seconds * 1_000L + Math.floorDiv((firstNano[toIdx] - firstNano[fromIdx]).toLong(), NANOS_PER_MILLI)
+        return abs(ms) <= WINDOW_MS
+    }
+
+    val minDirectQ = IntArray(n); var minDirectH = 0; var minDirectT = 0
+    val minExchQ = IntArray(n); var minExchH = 0; var minExchT = 0
+    val maxDirectQ = IntArray(n); var maxDirectH = 0; var maxDirectT = 0
+    val maxExchQ = IntArray(n); var maxExchH = 0; var maxExchT = 0
+
+    val longer = BooleanArray(n)
+    val shorter = BooleanArray(n)
+
+    var left = 0
+    var right = 0
+    for (pos in 0 until n) {
+        val idx = timeOrder[pos]
+        while (right < n && withinWindow(idx, timeOrder[right])) {
+            val rIdx = timeOrder[right]
+            val dur = durationMs[rIdx]
+            if (exchange[rIdx]) {
+                while (minExchT > minExchH && durationMs[timeOrder[minExchQ[minExchT - 1]]] >= dur) minExchT--
+                minExchQ[minExchT++] = right
+                while (maxExchT > maxExchH && durationMs[timeOrder[maxExchQ[maxExchT - 1]]] <= dur) maxExchT--
+                maxExchQ[maxExchT++] = right
+            } else {
+                while (minDirectT > minDirectH && durationMs[timeOrder[minDirectQ[minDirectT - 1]]] >= dur) minDirectT--
+                minDirectQ[minDirectT++] = right
+                while (maxDirectT > maxDirectH && durationMs[timeOrder[maxDirectQ[maxDirectT - 1]]] <= dur) maxDirectT--
+                maxDirectQ[maxDirectT++] = right
+            }
+            right++
         }
-        // findOvertakingRoute over the cached fields: same conditions, same order, so the same tie winner
-        var best = -1
-        val di = departure[i]!!
-        val ai = arrival[i]!!
-        for (j in 0 until n) {
-            val dj = departure[j]!!
-            val aj = arrival[j]!!
-            val overtakes = j != i &&
-                routes[j] !== routes[i] &&
-                !cancelled[j] &&
-                trainCount[j] <= trainCount[i] &&
-                dj >= di &&
-                aj <= ai &&
-                (dj > di || aj < ai)
-            if (overtakes && (best < 0 || aj < arrival[best]!! || (aj == arrival[best] && dj < departure[best]!!))) {
-                best = j
+        while (left < pos && !withinWindow(idx, timeOrder[left])) left++
+        while (minDirectH < minDirectT && minDirectQ[minDirectH] < left) minDirectH++
+        while (minExchH < minExchT && minExchQ[minExchH] < left) minExchH++
+        while (maxDirectH < maxDirectT && maxDirectQ[maxDirectH] < left) maxDirectH++
+        while (maxExchH < maxExchT && maxExchQ[maxExchH] < left) maxExchH++
+
+        val d = durationMs[idx]
+        val hasMinDirect = minDirectH < minDirectT
+        val hasMinExch = minExchH < minExchT
+        val hasMaxDirect = maxDirectH < maxDirectT
+        val hasMaxExch = maxExchH < maxExchT
+        if (exchange[idx]) {
+            longer[idx] = (hasMinDirect && d - durationMs[timeOrder[minDirectQ[minDirectH]]] >= 15 * MINUTE_MS) ||
+                (hasMinExch && d - durationMs[timeOrder[minExchQ[minExchH]]] >= 30 * MINUTE_MS)
+            shorter[idx] = (hasMaxDirect && durationMs[timeOrder[maxDirectQ[maxDirectH]]] - d >= 30 * MINUTE_MS) ||
+                (hasMaxExch && durationMs[timeOrder[maxExchQ[maxExchH]]] - d >= 30 * MINUTE_MS)
+        } else {
+            longer[idx] = (hasMinDirect && d - durationMs[timeOrder[minDirectQ[minDirectH]]] >= 30 * MINUTE_MS) ||
+                (hasMinExch && d - durationMs[timeOrder[minExchQ[minExchH]]] >= 30 * MINUTE_MS)
+            shorter[idx] = (hasMaxExch && durationMs[timeOrder[maxExchQ[maxExchH]]] - d >= 15 * MINUTE_MS) ||
+                (hasMaxDirect && durationMs[timeOrder[maxDirectQ[maxDirectH]]] - d >= 30 * MINUTE_MS)
+        }
+    }
+
+    // --- Part 2: overtakenBy in O(N log N) via descending-departure sweep ---
+    fun isBetterOvertaker(cand: Int, cur: Int): Boolean {
+        if (cur < 0) return true
+        val cArr = arrSec[cand].compareTo(arrSec[cur])
+        if (cArr != 0) return cArr < 0
+        val cArrN = arrNano[cand].compareTo(arrNano[cur])
+        if (cArrN != 0) return cArrN < 0
+        val cDep = depSec[cand].compareTo(depSec[cur])
+        if (cDep != 0) return cDep < 0
+        val cDepN = depNano[cand].compareTo(depNano[cur])
+        if (cDepN != 0) return cDepN < 0
+        return cand < cur
+    }
+
+    val depOrder = IntArray(n) { it }
+    sortIndices(depOrder, 0, n - 1) { a, b ->
+        var c = depSec[b].compareTo(depSec[a])
+        if (c != 0) return@sortIndices c
+        c = depNano[b].compareTo(depNano[a])
+        if (c != 0) return@sortIndices c
+        c = arrSec[a].compareTo(arrSec[b])
+        if (c != 0) return@sortIndices c
+        c = arrNano[a].compareTo(arrNano[b])
+        if (c != 0) return@sortIndices c
+        a.compareTo(b)
+    }
+
+    val bestLater = IntArray(maxTrains + 1) { -1 }
+    val bestSameDep = IntArray(maxTrains + 1) { -1 }
+    val overtakenByIdx = IntArray(n) { -1 }
+
+    var gStart = 0
+    while (gStart < n) {
+        val gDepS = depSec[depOrder[gStart]]
+        val gDepN = depNano[depOrder[gStart]]
+        var gEnd = gStart + 1
+        while (gEnd < n && depSec[depOrder[gEnd]] == gDepS && depNano[depOrder[gEnd]] == gDepN) gEnd++
+
+        bestSameDep.fill(-1)
+        var sStart = gStart
+        while (sStart < gEnd) {
+            val sArrS = arrSec[depOrder[sStart]]
+            val sArrN = arrNano[depOrder[sStart]]
+            var sEnd = sStart + 1
+            while (sEnd < gEnd && arrSec[depOrder[sEnd]] == sArrS && arrNano[depOrder[sEnd]] == sArrN) sEnd++
+
+            // Evaluate every route in this (dep, arr) sub-group against later departures (arr <= sArr) and earlier-arriving same-departure routes (arr < sArr)
+            for (p in sStart until sEnd) {
+                val i = depOrder[p]
+                val tc = trainCount[i]
+                var best = -1
+                val candLater = bestLater[tc]
+                if (candLater >= 0) {
+                    val cArr = arrSec[candLater].compareTo(sArrS)
+                    if (cArr < 0 || (cArr == 0 && arrNano[candLater] <= sArrN)) {
+                        best = candLater
+                    }
+                }
+                val candSame = bestSameDep[tc]
+                if (candSame >= 0 && isBetterOvertaker(candSame, best)) {
+                    best = candSame
+                }
+                overtakenByIdx[i] = best
+            }
+
+            // Fold non-cancelled routes of this sub-group into bestSameDep for strictly-later arrivals in the same departure group
+            for (p in sStart until sEnd) {
+                val j = depOrder[p]
+                if (!cancelled[j]) {
+                    for (k in trainCount[j]..maxTrains) {
+                        if (isBetterOvertaker(j, bestSameDep[k])) bestSameDep[k] = j
+                    }
+                }
+            }
+            sStart = sEnd
+        }
+
+        // Fold this departure group into bestLater for all earlier departures
+        for (k in 1..maxTrains) {
+            val cand = bestSameDep[k]
+            if (cand >= 0 && isBetterOvertaker(cand, bestLater[k])) {
+                bestLater[k] = cand
             }
         }
-        val other = if (best >= 0) routes[best] else null
-        routes[i].copy(
-            isMuchLonger = longer,
-            isMuchShorter = shorter,
-            overtakenBy = other?.let { OvertakingRoute(it.departureTime, it.arrivalTime, it.trainNumbers) },
-        )
+        gStart = gEnd
+    }
+
+    return List(n) { i ->
+        val src = routes[i]
+        val best = overtakenByIdx[i]
+        val overtaken = if (best >= 0) {
+            val o = routes[best]
+            OvertakingRoute(o.departureTime, o.arrivalTime, o.trainNumbers)
+        } else {
+            null
+        }
+        val out = if (src.isMuchLonger == longer[i] && src.isMuchShorter == shorter[i] && src.overtakenBy == overtaken) {
+            src
+        } else {
+            src.copy(isMuchLonger = longer[i], isMuchShorter = shorter[i], overtakenBy = overtaken)
+        }
+        out.durationFlagsApplied = true
+        out
     }
 }
 
-private const val NANOS_PER_SECOND = 1_000_000_000L
-private const val NANOS_PER_MILLI = 1_000_000L
+/** Allocation-free primitive IntArray introsort/quicksort with insertion sort cutoff. */
+private inline fun sortIndices(a: IntArray, lo: Int, hi: Int, compare: (Int, Int) -> Int) {
+    if (lo >= hi) return
+    val stack = IntArray(64)
+    var top = 0
+    stack[top++] = lo
+    stack[top++] = hi
+    while (top > 0) {
+        val right = stack[--top]
+        val left = stack[--top]
+        if (right - left <= 16) {
+            for (i in left + 1..right) {
+                val v = a[i]
+                var j = i - 1
+                while (j >= left && compare(a[j], v) > 0) {
+                    a[j + 1] = a[j]
+                    j--
+                }
+                a[j + 1] = v
+            }
+            continue
+        }
+        // Median-of-three pivot
+        val mid = (left + right) ushr 1
+        if (compare(a[mid], a[left]) < 0) { val t = a[left]; a[left] = a[mid]; a[mid] = t }
+        if (compare(a[right], a[left]) < 0) { val t = a[left]; a[left] = a[right]; a[right] = t }
+        if (compare(a[right], a[mid]) < 0) { val t = a[mid]; a[mid] = a[right]; a[right] = t }
+        val pivot = a[mid]
+        var i = left
+        var j = right
+        while (i <= j) {
+            while (compare(a[i], pivot) < 0) i++
+            while (compare(a[j], pivot) > 0) j--
+            if (i <= j) {
+                val t = a[i]; a[i] = a[j]; a[j] = t
+                i++; j--
+            }
+        }
+        // Push larger partition first so stack depth is O(log N)
+        val leftSize = j - left
+        val rightSize = right - i
+        if (leftSize > rightSize) {
+            if (left < j) { stack[top++] = left; stack[top++] = j }
+            if (i < right) { stack[top++] = i; stack[top++] = right }
+        } else {
+            if (i < right) { stack[top++] = i; stack[top++] = right }
+            if (left < j) { stack[top++] = left; stack[top++] = j }
+        }
+    }
+}
 
 /** A later train that gets there sooner, with no more changes: waiting for it beats taking this one. */
 fun findOvertakingRoute(route: RouteItem, others: List<RouteItem>): OvertakingRoute? {
@@ -123,46 +319,100 @@ suspend fun searchRoutes(
         val resolvedTime = requestedTime.plusDays(dayOffset.toLong())
         val routes = getRoutes(resolvedTime)
         if (routes.isEmpty()) continue
-        val resultType = when {
-            dayOffset > 0 -> ResultType.DifferentDate
-            else -> {
-                val closest = routes.minByOrNull { abs(IsraelTime.between(requestedTime, it.departureTime).toMillis()) }
-                if (closest != null && abs(IsraelTime.between(requestedTime, closest.departureTime).toMinutes()) >= 90) {
-                    ResultType.DifferentHour
-                } else {
-                    ResultType.Normal
-                }
-            }
-        }
-        return RouteSearchResult(routes, requestedTime, resolvedTime, resultType)
+        return routeSearchResultFor(routes, requestedTime, resolvedTime, dayOffset)
     }
     throw RoutesNotFoundException()
+}
+
+/** Builds a [RouteSearchResult] from a day's routes for a specific [requestedTime]. */
+internal fun routeSearchResultFor(
+    routes: List<RouteItem>,
+    requestedTime: LocalDateTime,
+    resolvedTime: LocalDateTime,
+    dayOffset: Int = 0,
+): RouteSearchResult {
+    val resultType = when {
+        dayOffset > 0 -> ResultType.DifferentDate
+        else -> {
+            var minAbsMs = Long.MAX_VALUE
+            for (i in 0 until routes.size) {
+                val diff = abs(IsraelTime.betweenMillis(requestedTime, routes[i].departureTime))
+                if (diff < minAbsMs) minAbsMs = diff
+            }
+            if (minAbsMs != Long.MAX_VALUE && minAbsMs / MINUTE_MS >= 90L) {
+                ResultType.DifferentHour
+            } else {
+                ResultType.Normal
+            }
+        }
+    }
+    return RouteSearchResult(routes, requestedTime, resolvedTime, resultType)
 }
 
 // ---------------------------------------------------------------------------
 // Route list data (route-list-query.ts, settings.ts)
 // ---------------------------------------------------------------------------
 
+@Immutable
 sealed interface RouteListItem {
-    data class DateHeader(val date: LocalDate) : RouteListItem
-    data class Route(val route: RouteItem) : RouteListItem
+    @Immutable data class DateHeader(val date: LocalDate) : RouteListItem
+    @Immutable data class Route(val route: RouteItem) : RouteListItem
 }
 
 fun upsertRouteResult(results: List<RouteSearchResult>, result: RouteSearchResult): List<RouteSearchResult> =
     (results.filter { it.requestedTime != result.requestedTime } + result).sortedBy { it.requestedTime }
 
 fun organizeRouteResults(results: List<RouteSearchResult>): List<RouteListItem> {
-    // Adjacent service days can both include the same after-midnight departure
-    val byId = LinkedHashMap<String, RouteItem>()
-    results.flatMap { it.routes }.forEach { byId[it.id] = it }
-    // Each day's flags only saw that day's routes; after-midnight trains need the evening before too
-    val routes = withDurationFlags(byId.values.toList()).sortedBy { it.departureTime }
-    val data = ArrayList<RouteListItem>()
+    if (results.isEmpty()) return emptyList()
+
+    val routes: List<RouteItem> = if (results.size == 1) {
+        val single = results[0].routes
+        if (single.isEmpty()) return emptyList()
+        var allFlagged = true
+        var uniqueIds = true
+        val seenIds = HashSet<String>(single.size * 2)
+        for (i in 0 until single.size) {
+            val r = single[i]
+            if (!r.durationFlagsApplied) allFlagged = false
+            if (!seenIds.add(r.id)) uniqueIds = false
+        }
+        val base = if (allFlagged && uniqueIds) {
+            single
+        } else {
+            val deduped = if (uniqueIds) single else {
+                val byId = LinkedHashMap<String, RouteItem>(single.size * 2)
+                for (i in 0 until single.size) { val r = single[i]; byId[r.id] = r }
+                byId.values.toList()
+            }
+            withDurationFlags(deduped)
+        }
+        // Most API responses are already sorted by departureTime; check in O(N) before allocating a sorted copy
+        var sorted = true
+        for (i in 1 until base.size) {
+            if (base[i].departureTime < base[i - 1].departureTime) {
+                sorted = false
+                break
+            }
+        }
+        if (sorted) base else base.sortedBy { it.departureTime }
+    } else {
+        // Adjacent service days can both include the same after-midnight departure
+        val totalSize = results.sumOf { it.routes.size }
+        val byId = LinkedHashMap<String, RouteItem>(totalSize * 2)
+        for (res in results) {
+            for (r in res.routes) byId[r.id] = r
+        }
+        // Each day's flags only saw that day's routes; after-midnight trains need the evening before too
+        withDurationFlags(byId.values.toList()).sortedBy { it.departureTime }
+    }
+
+    val data = ArrayList<RouteListItem>(routes.size + 4)
     var previous: LocalDate? = null
-    for (route in routes) {
+    for (i in 0 until routes.size) {
+        val route = routes[i]
         val date = route.trains[0].departureTime.toLocalDate()
-        if (date != previous) data += RouteListItem.DateHeader(date)
-        data += RouteListItem.Route(route)
+        if (date != previous) data.add(RouteListItem.DateHeader(date))
+        data.add(RouteListItem.Route(route))
         previous = date
     }
     return data
@@ -215,19 +465,19 @@ class OrganizedLists(
 /** Drops routes the filters hide and date headers left empty. Slow trains include ones a later train beats. */
 fun filterRouteData(data: List<RouteListItem>, hideSlowTrains: Boolean, maxChanges: Int?): List<RouteListItem> {
     if (!hideSlowTrains && maxChanges == null) return data
-    val result = ArrayList<RouteListItem>()
+    val result = ArrayList<RouteListItem>(data.size)
     var pendingHeader: RouteListItem.DateHeader? = null
-    for (item in data) {
-        when (item) {
+    for (i in 0 until data.size) {
+        when (val item = data[i]) {
             is RouteListItem.DateHeader -> pendingHeader = item
             is RouteListItem.Route -> {
                 val route = item.route
                 val slow = hideSlowTrains && (route.isMuchLonger || route.overtakenBy != null)
                 val tooManyChanges = maxChanges != null && route.trains.size - 1 > maxChanges
                 if (!slow && !tooManyChanges) {
-                    pendingHeader?.let { result += it }
+                    pendingHeader?.let { result.add(it) }
                     pendingHeader = null
-                    result += item
+                    result.add(item)
                 }
             }
         }
@@ -237,17 +487,25 @@ fun filterRouteData(data: List<RouteListItem>, hideSlowTrains: Boolean, maxChang
 
 /** The row to open the list on: the train closest to the requested time, or its date header when it's the day's first. */
 fun initialScrollIndex(data: List<RouteListItem>, time: LocalDateTime, dateType: DateType): Int? {
-    val routes = data.filterIsInstance<RouteListItem.Route>()
-    if (routes.isEmpty()) return null
-    val closest = routes.minByOrNull { item ->
-        val t = if (dateType == DateType.Departure) item.route.trains.first().departureTime else item.route.trains.last().arrivalTime
-        abs(IsraelTime.between(time, t).toMillis())
-    } ?: return null
-    val index = data.indexOf(closest)
+    var bestIndex = -1
+    var bestDiff = Long.MAX_VALUE
+    val byDeparture = dateType == DateType.Departure
+    for (i in 0 until data.size) {
+        val item = data[i] as? RouteListItem.Route ?: continue
+        val trains = item.route.trains
+        val t = if (byDeparture) trains[0].departureTime else trains[trains.size - 1].arrivalTime
+        val diff = abs(IsraelTime.betweenMillis(time, t))
+        if (diff < bestDiff) {
+            bestDiff = diff
+            bestIndex = i
+        }
+    }
+    if (bestIndex < 0) return null
     // The first train of a later day must never hide the date that tells it apart from today
-    return if (index > 0 && data[index - 1] is RouteListItem.DateHeader) index - 1 else index
+    return if (bestIndex > 0 && data[bestIndex - 1] is RouteListItem.DateHeader) bestIndex - 1 else bestIndex
 }
 
+@Immutable
 data class RouteListWarning(val requestedTime: LocalDateTime, val routesDate: LocalDateTime, val type: ResultType)
 
 fun routeListWarning(results: List<RouteSearchResult>): RouteListWarning? {

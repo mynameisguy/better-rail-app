@@ -1,8 +1,10 @@
 package com.betterrail.data.routes
 
+import androidx.compose.runtime.Immutable
 import com.betterrail.data.time.IsraelTime
 import java.time.LocalDateTime
 
+@Immutable
 data class TrainPosition(
     val delayMinutes: Int,
     /** The last station the train reached, when there's a live position */
@@ -11,6 +13,7 @@ data class TrainPosition(
     val nextStation: Int?,
 )
 
+@Immutable
 data class StopStation(
     val stationId: Int,
     val arrivalTime: LocalDateTime,
@@ -21,6 +24,7 @@ data class StopStation(
 )
 
 /** A station on the train's whole run; the API sends a bare "HH:mm" time here. */
+@Immutable
 data class RouteStation(
     val stationId: Int,
     val arrivalTime: String,
@@ -29,6 +33,7 @@ data class RouteStation(
     val cancelled: Boolean,
 )
 
+@Immutable
 data class Train(
     val trainNumber: Int,
     val originStationId: Int,
@@ -55,17 +60,21 @@ data class Train(
     val composition: TrainComposition? = null,
 )
 
+@Immutable
 data class Wagon(val id: Long, val position: Int, val accessible: Boolean, val bicycle: Boolean)
 
 /** The train's cars (Israel Rail's `visaWagonData`), for the train info sheet. */
+@Immutable
 data class TrainComposition(val wagons: List<Wagon>, val cars: Int?, val seats: Int?)
 
+@Immutable
 data class OvertakingRoute(
     val departureTime: LocalDateTime,
     val arrivalTime: LocalDateTime,
     val trainNumbers: List<Int>,
 )
 
+@Immutable
 data class RouteItem(
     val departureTime: LocalDateTime,
     val arrivalTime: LocalDateTime,
@@ -79,17 +88,47 @@ data class RouteItem(
     /** Change station the rider picked */
     val viaStationId: String? = null,
 ) {
+    /** Set by [withDurationFlags] so single-day [organizeRouteResults] can skip a redundant second pass. */
+    @Volatile @JvmField internal var durationFlagsApplied: Boolean = false
+
     val isExchange: Boolean get() = trains.size > 1
-    val durationMinutes: Long get() = IsraelTime.between(departureTime, arrivalTime).toMinutes()
-    val durationMillis: Long get() = IsraelTime.between(departureTime, arrivalTime).toMillis()
-    val trainNumbers: List<Int> get() = trains.map { it.trainNumber }
+
+    // Cached hot properties: avoids repeated ZoneId lookups, List allocations, and String concatenations during sort/list render
+    @Volatile private var cachedDurationMillis: Long = Long.MIN_VALUE
+    val durationMillis: Long
+        get() {
+            val cached = cachedDurationMillis
+            if (cached != Long.MIN_VALUE) return cached
+            return IsraelTime.betweenMillis(departureTime, arrivalTime).also { cachedDurationMillis = it }
+        }
+
+    val durationMinutes: Long get() = durationMillis / 60_000L
+
+    @Volatile private var cachedTrainNumbers: List<Int>? = null
+    val trainNumbers: List<Int>
+        get() = cachedTrainNumbers ?: when (trains.size) {
+            1 -> listOf(trains[0].trainNumber)
+            2 -> listOf(trains[0].trainNumber, trains[1].trainNumber)
+            else -> trains.map { it.trainNumber }
+        }.also { cachedTrainNumbers = it }
+
+    @Volatile private var cachedId: String? = null
 
     /** Train numbers repeat daily, so the departure time tells days apart. */
-    val id: String get() = "$departureTime-${trainNumbers.joinToString(",")}"
+    val id: String
+        get() = cachedId ?: buildString(28) {
+            append(departureTime)
+            append('-')
+            for (i in 0 until trains.size) {
+                if (i > 0) append(',')
+                append(trains[i].trainNumber)
+            }
+        }.also { cachedId = it }
 }
 
 enum class ResultType { Normal, DifferentDate, DifferentHour }
 
+@Immutable
 data class RouteSearchResult(
     val routes: List<RouteItem>,
     val requestedTime: LocalDateTime,

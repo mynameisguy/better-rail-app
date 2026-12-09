@@ -21,6 +21,11 @@ function resetDir(dir: string) {
 // ---------------------------------------------------------------------------
 // Stations: JSON asset + photos
 // ---------------------------------------------------------------------------
+function ktString(value: string | undefined): string {
+  if (value === undefined) return "null"
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$")}"`
+}
+
 function generateStations() {
   const imagesDir = join(root, "packages/stations/images")
   const files = new Map(readdirSync(imagesDir).map((file) => [basename(file, extname(file)), file]))
@@ -42,6 +47,29 @@ function generateStations() {
     }
   })
   writeFileSync(join(app, "assets/stations.json"), JSON.stringify(out))
+
+  const ktLines = [
+    header,
+    "package com.betterrail.generated",
+    "",
+    "import com.betterrail.data.stations.ShortNames",
+    "import com.betterrail.data.stations.Station",
+    "",
+    "val generatedStations: List<Station> = listOf(",
+  ]
+  for (const s of out) {
+    const sn = s.shortName
+      ? `ShortNames(${ktString(s.shortName.hebrew)}, ${ktString(s.shortName.english)}, ${ktString(s.shortName.russian)}, ${ktString(s.shortName.arabic)})`
+      : "null"
+    const aliases = s.alias.length ? `listOf(${s.alias.map((a) => ktString(a)).join(", ")})` : "emptyList()"
+    const lat = s.lat !== undefined ? String(s.lat) : "null"
+    ktLines.push(
+      `    Station(${ktString(s.id)}, ${ktString(s.hebrew)}, ${ktString(s.english)}, ${ktString(s.russian)}, ${ktString(s.arabic)}, ${sn}, ${ktString(s.image)}, ${aliases}, ${lat}),`,
+    )
+  }
+  ktLines.push(")", "")
+  mkdirSync(kotlinGen, { recursive: true })
+  writeFileSync(join(kotlinGen, "Stations.kt"), ktLines.join("\n"))
   console.log(`stations: ${out.length}`)
 }
 

@@ -189,4 +189,30 @@ class QueryClientTest {
         advanceTimeBy(100)
         assertEquals("route", result.await())
     }
+
+    @Test
+    fun seedIfAbsentPreservesExistingFetcher() = runTest {
+        val client = client()
+        val options = QueryOptions(staleTime = 60_000)
+        var calls = 0
+        val seen = mutableListOf<String?>()
+        val job = launch {
+            client.observe(Key("a"), options) {
+                delay(100)
+                "live-${++calls}"
+            }.collect { seen += it.data }
+        }
+        advanceTimeBy(20) // real fetch in flight, data is still null
+        client.seedIfAbsent(Key("a"), options, "disk-seed", dataUpdatedAt = 0L)
+        advanceTimeBy(10)
+        assertEquals("disk-seed", seen.last())
+        advanceTimeBy(100) // original live fetch lands
+        assertEquals("live-1", seen.last())
+        // Invalidate must re-run the real fetcher, NOT the seeded constant
+        client.invalidate { true }
+        advanceTimeBy(150)
+        assertEquals(2, calls)
+        assertEquals("live-2", seen.last())
+        job.cancel()
+    }
 }

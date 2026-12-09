@@ -81,16 +81,22 @@ object AppLocale {
      */
     fun claimFrameworkSync(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_FRAMEWORK_CLAIMED, false)) return
         val holder = ComponentName(context, APPCOMPAT_LOCALES_HOLDER)
         val packages = context.packageManager
-        if (packages.getComponentEnabledSetting(holder) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) return
+        if (packages.getComponentEnabledSetting(holder) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            prefs.edit().putBoolean(KEY_FRAMEWORK_CLAIMED, true).apply()
+            return
+        }
         val manager = context.getSystemService(LocaleManager::class.java)
         if (manager.applicationLocales.isEmpty) {
             // What AppCompat would have copied: the language chosen on Android 12 or below
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+            prefs.getString(KEY, null)
                 ?.let { manager.applicationLocales = LocaleList.forLanguageTags(it) }
         }
         packages.setComponentEnabledSetting(holder, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+        prefs.edit().putBoolean(KEY_FRAMEWORK_CLAIMED, true).apply()
     }
 
     /**
@@ -143,5 +149,6 @@ object AppLocale {
 
     private const val PREFS = "app_language"
     private const val KEY = "language"
+    private const val KEY_FRAMEWORK_CLAIMED = "framework_sync_claimed"
     private const val APPCOMPAT_LOCALES_HOLDER = "androidx.appcompat.app.AppLocalesMetadataHolderService"
 }

@@ -1,7 +1,6 @@
 package com.betterrail.data.api
 
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
 import retrofit2.http.Body
 import retrofit2.http.POST
 
@@ -95,7 +94,6 @@ data class ApiWagon(
     val krsG3: String? = null,
     val handicapped: Boolean = false,
     val bicycle: Boolean = false,
-    val extra: JsonElement? = null,
 )
 
 /** The Better Rail server's proxy for Israel Railways' timetable API. */
